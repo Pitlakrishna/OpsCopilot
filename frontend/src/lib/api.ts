@@ -52,6 +52,10 @@ export function login(payload: LoginRequest): Promise<LoginResponse> {
   });
 }
 
+export function fetchCurrentUser(token: string): Promise<LoginResponse['user']> {
+  return requestJson<LoginResponse['user']>('/api/v1/auth/me', token);
+}
+
 export function fetchConversations(token: string): Promise<ConversationSummary[]> {
   return requestJson<ConversationSummary[]>('/api/v1/conversations', token);
 }

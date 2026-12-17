@@ -32,8 +32,28 @@ class Settings(BaseSettings):
     llm_cache_ttl_seconds: int = 3600
     llm_daily_request_cap: int = 250
 
-    # Seeded read-only SQLite telemetry store
+    # Hybrid RAG & Reranker
+    qdrant_url: str = ":memory:"
+    qdrant_api_key: str = ""
+    qdrant_collection: str = "opscopilot_docs"
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    sparse_embedding_model: str = "Qdrant/bm25"
+    reranker_model: str = "BAAI/bge-reranker-base"
+    rerank_threshold: float = 0.35
+    rag_use_local_models: bool = True
+
+    # Auth & Persistence
+    allow_demo_auth: bool = True
+    firebase_project_id: str = ""
+    firebase_credentials_json: str = ""
+    use_firestore: bool = False
     sqlite_db_path: Path = BASE_DIR / "data" / "telemetry.db"
+
+    # OpenTelemetry & Arize Phoenix
+    otel_enabled: bool = True
+    otel_service_name: str = "opscopilot-api"
+    phoenix_collector_endpoint: str = ""
+    phoenix_api_key: str = ""
 
 
 @lru_cache(maxsize=1)

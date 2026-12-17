@@ -11,8 +11,10 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request,
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from app.agents.graph import _has_live_gemini_key, build_copilot_graph
 from app.auth import issue_demo_token, resolve_current_user
 from app.config import Settings, get_settings
+from app.db.firestore_store import FirestoreMirror
 from app.db.seed import ensure_seeded_database
 from app.db.workspace_store import (
     add_uploaded_document,
@@ -26,10 +28,13 @@ from app.db.workspace_store import (
     record_trace,
 )
 from app.llm.client import GeminiClient, LLMClient, QuotaExceededError, get_llm_client
+from app.observability.otel import setup_opentelemetry
+from app.rag.chunker import parse_and_chunk_bytes
+from app.rag.qdrant_store import QdrantHybridStore
+from app.rag.sample_corpus import ensure_sample_corpus_indexed
 from app.schemas.chat import (
     ChatQueryRequest,
     ChatQueryResponse,
-    Citation,
     HealthResponse,
     IntentClassification,
     QuotaStatusResponse,
@@ -49,32 +54,8 @@ from app.schemas.workspace import (
     Role,
     UserSession,
 )
+from app.security.guardrails import mask_pii
 from app.tools.telemetry_tools import fetch_recent_errors, query_service_metrics
-
-
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    settings = get_settings()
-    ensure_seeded_database(settings.sqlite_db_path)
-    ensure_workspace_tables(settings.sqlite_db_path)
-    yield
-
-
-def _has_live_gemini_key(cfg: Settings) -> bool:
-    key = (cfg.gemini_api_key or "").strip()
-    return bool(key) and key != "your-google-ai-studio-api-key"
-
-
-def _infer_service_from_query(query: str, explicit_service: str | None) -> str | None:
-    if explicit_service:
-        return explicit_service
-    q = query.lower()
-    for svc in ("checkout-api", "payments-gw", "auth-service", "worker-rag"):
-        if svc in q or svc.replace("-", " ") in q:
-            return svc
-    if "checkout" in q or "503" in q or "pool" in q:
-        return "checkout-api"
-    return None
 
 
 def _sse_line(payload: dict) -> str:
@@ -84,15 +65,34 @@ def _sse_line(payload: dict) -> str:
 def create_app(
     settings_override: Settings | None = None,
     llm_client_override: LLMClient | None = None,
+    qdrant_store_override: QdrantHybridStore | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI application."""
     settings = settings_override or get_settings()
+    qdrant_store = qdrant_store_override or QdrantHybridStore(settings=settings)
+    firestore_mirror = FirestoreMirror(settings=settings)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        ensure_seeded_database(settings.sqlite_db_path)
+        ensure_workspace_tables(settings.sqlite_db_path)
+        try:
+            await asyncio.to_thread(ensure_sample_corpus_indexed, qdrant_store, False)
+        except Exception:
+            # Allow API startup even if remote Qdrant is temporarily unreachable
+            pass
+        yield
 
     app = FastAPI(
         title=settings.app_name,
-        version="0.1.0",
+        version="0.2.0",
         lifespan=lifespan,
     )
+
+    if settings_override is not None:
+        app.dependency_overrides[get_settings] = lambda: settings
+
+    setup_opentelemetry(app, settings)
 
     app.add_middleware(
         CORSMiddleware,
@@ -140,7 +140,15 @@ def create_app(
         )
 
     @app.post("/api/v1/auth/login", response_model=LoginResponse, tags=["auth"])
-    async def login(req: LoginRequest) -> LoginResponse:
+    async def login(
+        req: LoginRequest,
+        cfg: Settings = Depends(_get_settings),
+    ) -> LoginResponse:
+        if not cfg.allow_demo_auth:
+            raise HTTPException(
+                status_code=403,
+                detail="Demo login is disabled; sign in with Firebase Auth.",
+            )
         default_name = "Alex Kim" if req.email == "alex@opscopilot.dev" else None
         token, user = issue_demo_token(email=req.email, role=req.role, name=default_name)
         return LoginResponse(access_token=token, user=user)
@@ -241,19 +249,25 @@ def create_app(
         if not roles:
             roles = ["Admin", "Engineer"]
 
-        est_pages = (
-            max(1, len(content) // 2000)
-            if suffix == ".pdf"
-            else max(1, len(content.splitlines()) // 40)
+        doc_id = f"doc-{uuid.uuid4().hex[:8]}"
+        chunks, page_count = parse_and_chunk_bytes(
+            content,
+            doc_id=doc_id,
+            filename=filename,
+            allowed_roles=roles,
         )
-        return add_uploaded_document(
+        await asyncio.to_thread(qdrant_store.upsert_chunks, chunks)
+
+        record = add_uploaded_document(
             cfg.sqlite_db_path,
             name=filename,
             doc_type="PDF" if suffix == ".pdf" else "MD",
-            pages=est_pages,
+            pages=page_count,
             allowed_roles=roles,
             size_bytes=len(content),
         )
+        await asyncio.to_thread(firestore_mirror.save_document, record)
+        return record
 
     @app.post("/api/v1/workspace/load-sample", tags=["workspace"])
     async def load_sample(
@@ -262,7 +276,14 @@ def create_app(
     ) -> dict:
         ensure_seeded_database(cfg.sqlite_db_path, force_reseed=True)
         load_sample_workspace(cfg.sqlite_db_path)
-        return {"status": "ok", "message": "Sample workspace loaded."}
+        indexed_chunks = await asyncio.to_thread(
+            ensure_sample_corpus_indexed, qdrant_store, True
+        )
+        return {
+            "status": "ok",
+            "message": "Sample workspace loaded.",
+            "indexed_chunks": indexed_chunks,
+        }
 
     @app.get(
         "/api/v1/conversations",
@@ -314,7 +335,7 @@ def create_app(
         prompt = (
             "Classify the user query intent for OpsCopilot into one of: "
             "rag (runbooks/docs), metrics_tool (latency/503/errors), hybrid (both), or reject.\n"
-            f"Query: {req.query}"
+            f"Query: {mask_pii(req.query)}"
         )
         decision, _cached = await llm.generate_structured(
             prompt=prompt,
@@ -331,207 +352,96 @@ def create_app(
     )
     async def query_copilot(
         req: ChatQueryRequest,
+        user: UserSession = Depends(resolve_current_user),
         cfg: Settings = Depends(_get_settings),
         llm: LLMClient = Depends(_get_llm),
     ) -> ChatQueryResponse:
-        metrics = query_service_metrics(
-            service=req.service, hours=req.hours, db_path=cfg.sqlite_db_path
+        use_live_llm = llm_client_override is not None or _has_live_gemini_key(cfg)
+        graph = build_copilot_graph(
+            settings=cfg,
+            llm=llm,
+            qdrant_store=qdrant_store,
+            use_live_llm=use_live_llm,
         )
-        errors = fetch_recent_errors(
-            service=req.service, limit=5, hours=req.hours, db_path=cfg.sqlite_db_path
+        state = await graph.ainvoke(
+            {
+                "query": req.query,
+                "user_role": user.role,
+                "service": req.service,
+                "hours": req.hours,
+            }
         )
-
-        tool_citations = [
-            Citation(
-                citation_id=1,
-                chunk_id=metrics.citation.chunk_id,
-                doc_id=metrics.citation.doc_id,
-                filename=metrics.citation.filename,
-                page=metrics.citation.page,
-                score=metrics.citation.score,
-                snippet=metrics.citation.snippet,
-            ),
-            Citation(
-                citation_id=2,
-                chunk_id=errors.citation.chunk_id,
-                doc_id=errors.citation.doc_id,
-                filename=errors.citation.filename,
-                page=errors.citation.page,
-                score=errors.citation.score,
-                snippet=errors.citation.snippet,
-            ),
-        ]
-
-        context_payload = {
-            "metrics_summary": {
-                "service": metrics.service,
-                "hours": metrics.hours,
-                "baseline_p95_ms": metrics.baseline_p95_ms,
-                "peak_p95_ms": metrics.peak_p95_ms,
-                "peak_timestamp": metrics.peak_timestamp,
-                "peak_503_rate_pct": metrics.peak_503_rate_pct,
-            },
-            "recent_errors": [e.model_dump() for e in errors.errors],
-            "available_citations": [c.model_dump() for c in tool_citations],
-        }
-
-        prompt = (
-            f"User question: {req.query}\n\n"
-            f"Telemetry context JSON:\n{json.dumps(context_payload, indent=2)}\n\n"
-            "Answer using only the telemetry context above and cite [1] or [2]."
+        structured = StructuredAnswer(
+            intent=state.get("intent", "hybrid"),
+            answer=state.get("verified_answer", ""),
+            citations=state.get("verified_citations", []),
+            used_tools=state.get("used_tools", []),
         )
-
-        structured, cached = await llm.generate_structured(
-            prompt=prompt,
-            response_schema=StructuredAnswer,
-            model=cfg.gemini_model,
-            system_instruction=(
-                "You are OpsCopilot. Return strict JSON matching StructuredAnswer. "
-                "Include deterministic citations from available_citations."
-            ),
-        )
-
-        if not structured.citations:
-            structured.citations = tool_citations
-        if not structured.used_tools:
-            structured.used_tools = ["query_service_metrics", "fetch_recent_errors"]
-
         return ChatQueryResponse(
             model=cfg.gemini_model,
-            cached=cached,
+            cached=False,
             result=structured,
         )
 
     @app.post("/api/v1/chat/stream", tags=["chat"])
     async def stream_chat(
         req: ChatStreamRequest,
-        _user: UserSession = Depends(resolve_current_user),
+        user: UserSession = Depends(resolve_current_user),
         cfg: Settings = Depends(_get_settings),
         llm: LLMClient = Depends(_get_llm),
     ) -> StreamingResponse:
         async def event_generator() -> AsyncIterator[str]:
             t_start = time.perf_counter()
-            routing_ms = 0
-            retrieval_ms = 0
-            reranking_ms = 24
-            llm_ms = 0
+            queue: asyncio.Queue[dict | None] = asyncio.Queue()
 
+            async def _on_step(step: str) -> None:
+                await queue.put({"type": "status", "step": step})
+
+            use_live_llm = llm_client_override is not None or _has_live_gemini_key(cfg)
+            graph = build_copilot_graph(
+                settings=cfg,
+                llm=llm,
+                qdrant_store=qdrant_store,
+                use_live_llm=use_live_llm,
+                on_step=_on_step,
+            )
+
+            async def _run_graph():
+                try:
+                    return await graph.ainvoke(
+                        {
+                            "query": req.query,
+                            "user_role": user.role,
+                            "service": req.service,
+                            "hours": req.hours,
+                        }
+                    )
+                finally:
+                    await queue.put(None)
+
+            task = asyncio.create_task(_run_graph())
             try:
-                yield _sse_line({"type": "status", "step": "routing"})
-                t_route = time.perf_counter()
-                target_service = _infer_service_from_query(req.query, req.service)
-                use_live_llm = llm_client_override is not None or _has_live_gemini_key(cfg)
+                while True:
+                    ev = await queue.get()
+                    if ev is None:
+                        break
+                    yield _sse_line(ev)
 
-                if use_live_llm:
-                    decision, _ = await llm.generate_structured(
-                        prompt=(
-                            "Classify intent into rag, metrics_tool, hybrid, or reject.\n"
-                            f"Query: {req.query}"
-                        ),
-                        response_schema=IntentClassification,
-                        model=cfg.gemini_fast_model,
-                        system_instruction="You are a concise intent router. Return strict JSON.",
+                final_state = await task
+                metrics = final_state.get("metrics")
+                errors = final_state.get("errors")
+                if metrics is not None or errors is not None:
+                    yield _sse_line(
+                        {
+                            "type": "telemetry",
+                            "metrics": metrics.model_dump() if metrics else None,
+                            "errors": [e.model_dump() for e in errors.errors] if errors else [],
+                        }
                     )
-                    target_service = decision.target_service or target_service
-                routing_ms = max(12, int((time.perf_counter() - t_route) * 1000))
 
-                yield _sse_line({"type": "status", "step": "retrieving"})
-                t_ret = time.perf_counter()
-                metrics, errors = await asyncio.gather(
-                    asyncio.to_thread(
-                        query_service_metrics,
-                        service=target_service,
-                        hours=req.hours,
-                        db_path=cfg.sqlite_db_path,
-                    ),
-                    asyncio.to_thread(
-                        fetch_recent_errors,
-                        service=target_service,
-                        limit=5,
-                        hours=req.hours,
-                        db_path=cfg.sqlite_db_path,
-                    ),
-                )
-                retrieval_ms = max(18, int((time.perf_counter() - t_ret) * 1000))
-
-                tool_citations = [
-                    Citation(
-                        citation_id=1,
-                        chunk_id=metrics.citation.chunk_id,
-                        doc_id=metrics.citation.doc_id,
-                        filename=metrics.citation.filename,
-                        page=metrics.citation.page,
-                        score=0.96,
-                        snippet=metrics.citation.snippet,
-                    ),
-                    Citation(
-                        citation_id=2,
-                        chunk_id=errors.citation.chunk_id,
-                        doc_id=errors.citation.doc_id,
-                        filename=errors.citation.filename,
-                        page=errors.citation.page,
-                        score=0.92,
-                        snippet=errors.citation.snippet,
-                    ),
-                ]
-
-                yield _sse_line(
-                    {
-                        "type": "telemetry",
-                        "metrics": metrics.model_dump(),
-                        "errors": [e.model_dump() for e in errors.errors],
-                    }
-                )
-
-                yield _sse_line({"type": "status", "step": "verifying"})
-                t_llm = time.perf_counter()
-
-                if use_live_llm:
-                    context_payload = {
-                        "metrics_summary": {
-                            "service": metrics.service,
-                            "hours": metrics.hours,
-                            "baseline_p95_ms": metrics.baseline_p95_ms,
-                            "peak_p95_ms": metrics.peak_p95_ms,
-                            "peak_timestamp": metrics.peak_timestamp,
-                            "peak_503_rate_pct": metrics.peak_503_rate_pct,
-                        },
-                        "recent_errors": [e.model_dump() for e in errors.errors],
-                        "available_citations": [c.model_dump() for c in tool_citations],
-                    }
-                    prompt = (
-                        f"User question: {req.query}\n\n"
-                        f"Telemetry context JSON:\n{json.dumps(context_payload, indent=2)}\n\n"
-                        "Answer concisely using only the telemetry context above and cite [1] or [2]."
-                    )
-                    structured, _ = await llm.generate_structured(
-                        prompt=prompt,
-                        response_schema=StructuredAnswer,
-                        model=cfg.gemini_model,
-                        system_instruction=(
-                            "You are OpsCopilot. Return strict JSON matching StructuredAnswer. "
-                            "Include deterministic citations from available_citations."
-                        ),
-                    )
-                    answer_text = structured.answer
-                    citations = structured.citations or tool_citations
-                else:
-                    top_err = errors.errors[0] if errors.errors else None
-                    err_desc = (
-                        f"with {top_err.error_code} ({top_err.message})"
-                        if top_err
-                        else "with zero critical errors"
-                    )
-                    answer_text = (
-                        f"Over the last {metrics.hours}h for {metrics.service}, baseline p95 latency was "
-                        f"{metrics.baseline_p95_ms:.0f} ms and peaked at {metrics.peak_p95_ms:.0f} ms "
-                        f"({metrics.peak_503_rate_pct:.1f}% HTTP 503 rate) at {metrics.peak_timestamp} [1].\n\n"
-                        f"Recent error telemetry shows {errors.total_returned} matching events, led by "
-                        f"{err_desc} [2]. (Local SQLite telemetry mode — set GEMINI_API_KEY in .env for live Gemini generation.)"
-                    )
-                    citations = tool_citations
-
-                llm_ms = max(35, int((time.perf_counter() - t_llm) * 1000))
+                answer_text = final_state.get("verified_answer", "")
+                citations = final_state.get("verified_citations", [])
+                used_tools = final_state.get("used_tools", [])
 
                 words = answer_text.split(" ")
                 for i in range(0, len(words), 4):
@@ -539,7 +449,7 @@ def create_app(
                     if i + 4 < len(words):
                         chunk += " "
                     yield _sse_line({"type": "token", "text": chunk})
-                    await asyncio.sleep(0.015)
+                    await asyncio.sleep(0.012)
 
                 yield _sse_line(
                     {
@@ -549,45 +459,61 @@ def create_app(
                 )
 
                 now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                peak_badge = (
-                    f"Spike: {metrics.peak_p95_ms:.0f} ms"
-                    if metrics.peak_p95_ms > 200
-                    else f"503 Rate: {metrics.peak_503_rate_pct:.1f}%"
+                peak_badge = None
+                if metrics is not None:
+                    peak_badge = (
+                        f"Spike: {metrics.peak_p95_ms:.0f} ms"
+                        if metrics.peak_p95_ms > 200
+                        else f"503 Rate: {metrics.peak_503_rate_pct:.1f}%"
+                    )
+
+                user_msg = ConversationMessage(
+                    id=f"msg-{uuid.uuid4().hex[:8]}",
+                    role="user",
+                    content=req.query,
+                    created_at=now_iso,
+                )
+                assistant_msg = ConversationMessage(
+                    id=f"msg-{uuid.uuid4().hex[:8]}",
+                    role="assistant",
+                    content=answer_text,
+                    created_at=now_iso,
+                    citations=citations,
+                    used_tools=used_tools,
+                    peak_badge=peak_badge,
+                    metrics=metrics,
+                    errors=errors.errors if errors else [],
                 )
                 conv_id = ensure_conversation_and_append(
                     cfg.sqlite_db_path,
                     conversation_id=req.conversation_id,
-                    title=req.query,
-                    user_message=ConversationMessage(
-                        id=f"msg-{uuid.uuid4().hex[:8]}",
-                        role="user",
-                        content=req.query,
-                        created_at=now_iso,
-                    ),
-                    assistant_message=ConversationMessage(
-                        id=f"msg-{uuid.uuid4().hex[:8]}",
-                        role="assistant",
-                        content=answer_text,
-                        created_at=now_iso,
-                        citations=citations,
-                        used_tools=["query_service_metrics", "fetch_recent_errors"],
-                        peak_badge=peak_badge,
-                        metrics=metrics,
-                        errors=errors.errors,
-                    ),
+                    title=mask_pii(req.query),
+                    user_message=user_msg,
+                    assistant_message=assistant_msg,
+                )
+                await asyncio.to_thread(
+                    firestore_mirror.save_message, conv_id, mask_pii(req.query), user_msg
+                )
+                await asyncio.to_thread(
+                    firestore_mirror.save_message, conv_id, mask_pii(req.query), assistant_msg
                 )
 
+                routing_ms = int(final_state.get("routing_ms", 0))
+                retrieval_ms = int(final_state.get("retrieval_ms", 0))
+                reranking_ms = int(final_state.get("reranking_ms", 0))
+                llm_ms = int(final_state.get("llm_ms", 0))
                 total_ms = routing_ms + retrieval_ms + reranking_ms + llm_ms
                 trace_status = "Slow" if total_ms > 2000 else "Success"
+
                 trace_id = record_trace(
                     cfg.sqlite_db_path,
-                    query=req.query,
+                    query=mask_pii(req.query),
                     routing_ms=routing_ms,
                     retrieval_ms=retrieval_ms,
                     reranking_ms=reranking_ms,
                     llm_ms=llm_ms,
-                    tokens_used=max(320, len(answer_text) * 4),
-                    citation_accuracy=100.0 if citations else 0.0,
+                    tokens_used=int(final_state.get("tokens_used", 0)),
+                    citation_accuracy=float(final_state.get("citation_accuracy", 100.0)),
                     status=trace_status,
                 )
 
@@ -596,16 +522,16 @@ def create_app(
                         "type": "done",
                         "conversation_id": conv_id,
                         "trace_id": trace_id,
-                        "peak_badge": peak_badge,
+                        "peak_badge": peak_badge or "",
                         "total_ms": int((time.perf_counter() - t_start) * 1000),
                     }
                 )
             except QuotaExceededError as exc:
                 record_trace(
                     cfg.sqlite_db_path,
-                    query=req.query,
-                    routing_ms=routing_ms,
-                    retrieval_ms=retrieval_ms,
+                    query=mask_pii(req.query),
+                    routing_ms=0,
+                    retrieval_ms=0,
                     reranking_ms=0,
                     llm_ms=0,
                     tokens_used=0,
@@ -624,7 +550,7 @@ def create_app(
                     {
                         "type": "error",
                         "code": "stream_error",
-                        "message": str(exc),
+                        "message": mask_pii(str(exc)),
                     }
                 )
 
