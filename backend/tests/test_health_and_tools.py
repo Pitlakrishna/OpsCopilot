@@ -49,6 +49,9 @@ def test_health_and_telemetry_endpoints(tmp_path: Path) -> None:
         sqlite_db_path=db_path,
         gemini_model="gemini-3.7-flash-test",
         gemini_fast_model="gemini-3.7-flash-lite-test",
+        qdrant_url=":memory:",
+        rag_use_local_models=False,
+        otel_enabled=False,
     )
     app = create_app(settings_override=cfg)
     client = TestClient(app)

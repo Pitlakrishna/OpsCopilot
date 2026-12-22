@@ -8,6 +8,7 @@ import { SourcesDrawer } from './components/SourcesDrawer';
 import {
   fetchConversationDetail,
   fetchConversations,
+  fetchCurrentUser,
   fetchDocuments,
   fetchObservabilitySummary,
   loadSampleWorkspace,
@@ -15,6 +16,12 @@ import {
   streamChat,
   uploadDocument,
 } from './lib/api';
+import {
+  isFirebaseConfigured,
+  signInFirebaseEmail,
+  signInFirebaseGoogle,
+  signOutFirebase,
+} from './lib/firebase';
 import type {
   AgentStep,
   Citation,
@@ -134,11 +141,26 @@ export function App() {
   const handleLogin = async (
     email: string,
     role: Role,
-    provider: 'email' | 'google' | 'demo'
+    provider: 'email' | 'google' | 'demo',
+    password?: string
   ) => {
     setAuthLoading(true);
     setAuthError(null);
     try {
+      if (isFirebaseConfigured() && provider !== 'demo') {
+        const idToken =
+          provider === 'google'
+            ? await signInFirebaseGoogle()
+            : await signInFirebaseEmail(email, password ?? '');
+        const resolvedUser = await fetchCurrentUser(idToken);
+        localStorage.setItem(STORAGE_TOKEN_KEY, idToken);
+        localStorage.setItem(STORAGE_USER_KEY, JSON.stringify(resolvedUser));
+        setToken(idToken);
+        setUser(resolvedUser);
+        setActiveConversationId(null);
+        return;
+      }
+
       const res = await login({ email, role, provider });
       localStorage.setItem(STORAGE_TOKEN_KEY, res.access_token);
       localStorage.setItem(STORAGE_USER_KEY, JSON.stringify(res.user));
@@ -154,6 +176,7 @@ export function App() {
 
   const handleLogout = () => {
     abortRef.current?.abort();
+    void signOutFirebase();
     localStorage.removeItem(STORAGE_TOKEN_KEY);
     localStorage.removeItem(STORAGE_USER_KEY);
     setToken(null);

@@ -1,0 +1,122 @@
+[
+  {
+    "id": "q01",
+    "question": "What 503 error rate threshold triggers an immediate traffic rollback?",
+    "expected_doc_id": "doc-rollback",
+    "role": "Engineer"
+  },
+  {
+    "id": "q02",
+    "question": "Which kubectl command reverts the checkout-api deployment in prod?",
+    "expected_doc_id": "doc-rollback",
+    "role": "Engineer"
+  },
+  {
+    "id": "q03",
+    "question": "How long do we monitor checkout-api after a rollback verification?",
+    "expected_doc_id": "doc-rollback",
+    "role": "Admin"
+  },
+  {
+    "id": "q04",
+    "question": "What p95 latency duration starts an automated rollback evaluation?",
+    "expected_doc_id": "doc-rollback",
+    "role": "Engineer"
+  },
+  {
+    "id": "q05",
+    "question": "What is the default_pool_size per pod in pgbouncer transaction pooling?",
+    "expected_doc_id": "doc-pg-pool",
+    "role": "Engineer"
+  },
+  {
+    "id": "q06",
+    "question": "How do you diagnose pg_pool_exhausted or timeout_acquire_conn using pg_stat_activity?",
+    "expected_doc_id": "doc-pg-pool",
+    "role": "Viewer"
+  },
+  {
+    "id": "q07",
+    "question": "What commands safely drain and resume checkout_db in pgbouncer?",
+    "expected_doc_id": "doc-pg-pool",
+    "role": "Engineer"
+  },
+  {
+    "id": "q08",
+    "question": "What is the max_client_conn ceiling on the checkout database cluster?",
+    "expected_doc_id": "doc-pg-pool",
+    "role": "Viewer"
+  },
+  {
+    "id": "q09",
+    "question": "What caused the v2.14.3 rollout 18.4% 503 spike at 14:20 UTC?",
+    "expected_doc_id": "doc-q3-postmortem",
+    "role": "Engineer"
+  },
+  {
+    "id": "q10",
+    "question": "Why did payments-gw log 504 upstream_timeout on /v2/authorize?",
+    "expected_doc_id": "doc-q3-postmortem",
+    "role": "Viewer"
+  },
+  {
+    "id": "q11",
+    "question": "What canary gate action item was added after the Q3 checkout postmortem?",
+    "expected_doc_id": "doc-q3-postmortem",
+    "role": "Admin"
+  },
+  {
+    "id": "q12",
+    "question": "How quickly did all 100 pgbouncer connections saturate during v2.14.3?",
+    "expected_doc_id": "doc-q3-postmortem",
+    "role": "Engineer"
+  },
+  {
+    "id": "q13",
+    "question": "How many days before expiration does cert-manager renew prod-ingress-tls?",
+    "expected_doc_id": "doc-k8s-tls",
+    "role": "Engineer"
+  },
+  {
+    "id": "q14",
+    "question": "Which cmctl and openssl commands verify manual TLS certificate rotation?",
+    "expected_doc_id": "doc-k8s-tls",
+    "role": "Admin"
+  },
+  {
+    "id": "q15",
+    "question": "Which ACME challenge type does cert-manager use for Kubernetes ingress?",
+    "expected_doc_id": "doc-k8s-tls",
+    "role": "Engineer"
+  },
+  {
+    "id": "q16",
+    "question": "How are RBAC roles set server-side via Firebase Auth custom claims?",
+    "expected_doc_id": "doc-firebase-rbac",
+    "role": "Admin"
+  },
+  {
+    "id": "q17",
+    "question": "What permissions do Viewer and Engineer roles have in the document access matrix?",
+    "expected_doc_id": "doc-firebase-rbac",
+    "role": "Admin"
+  },
+  {
+    "id": "q18",
+    "question": "Which Redis eviction policy and maxmemory setting is used for session caches?",
+    "expected_doc_id": "doc-redis-evict",
+    "role": "Viewer"
+  },
+  {
+    "id": "q19",
+    "question": "What cache hit ratio or evicted_keys_per_sec triggers elevated tail latency?",
+    "expected_doc_id": "doc-redis-evict",
+    "role": "Engineer"
+  },
+  {
+    "id": "q20",
+    "question": "How do you identify oversized Redis session keys using redis-cli?",
+    "expected_doc_id": "doc-redis-evict",
+    "role": "Viewer"
+  }
+]

@@ -14,6 +14,9 @@ def _make_client(tmp_path: Path) -> TestClient:
         sqlite_db_path=db_path,
         gemini_api_key="",
         app_env="development",
+        qdrant_url=":memory:",
+        rag_use_local_models=False,
+        otel_enabled=False,
     )
     app = create_app(settings_override=cfg)
     return TestClient(app)

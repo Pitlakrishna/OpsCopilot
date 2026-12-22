@@ -53,7 +53,7 @@ class _FakeToolModels:
         return SimpleNamespace(
             parsed=StructuredAnswer(
                 intent="metrics_tool",
-                answer="checkout-api hit 1,420 ms p95 latency and 18.4% 503s at 14:20 UTC [1].",
+                answer="checkout-api hit 1,420 ms p95 latency and 18.4% 503s at 14:20 UTC [1], matching pg_pool_exhausted errors [2].",
                 citations=[],
                 used_tools=[],
             ),
@@ -103,6 +103,9 @@ def test_chat_route_and_structured_query_endpoints(tmp_path: Path) -> None:
         gemini_api_key="test-key",
         gemini_model="gemini-test-flash",
         gemini_fast_model="gemini-test-flash-lite",
+        qdrant_url=":memory:",
+        rag_use_local_models=False,
+        otel_enabled=False,
     )
     fake_sdk = _FakeToolGenAIClient(db_path)
     llm_client = GeminiClient(settings=cfg, genai_client=fake_sdk)

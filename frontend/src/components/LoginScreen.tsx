@@ -1,8 +1,14 @@
 import { useState, type FormEvent } from 'react';
+import { isDemoAuthAllowed, isFirebaseConfigured } from '../lib/firebase';
 import type { Role } from '../types/api';
 
 interface LoginScreenProps {
-  onLogin: (email: string, role: Role, provider: 'email' | 'google' | 'demo') => Promise<void>;
+  onLogin: (
+    email: string,
+    role: Role,
+    provider: 'email' | 'google' | 'demo',
+    password?: string
+  ) => Promise<void>;
   loading: boolean;
   error: string | null;
 }
@@ -12,10 +18,12 @@ export function LoginScreen({ onLogin, loading, error }: LoginScreenProps) {
   const [password, setPassword] = useState('opscopilot-demo');
   const [showPassword, setShowPassword] = useState(false);
   const [selectedRole, setSelectedRole] = useState<Role>('Engineer');
+  const firebaseEnabled = isFirebaseConfigured();
+  const demoAllowed = isDemoAuthAllowed();
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    await onLogin(email, selectedRole, 'email');
+    await onLogin(email, selectedRole, firebaseEnabled ? 'email' : 'demo', password);
   };
 
   return (
@@ -137,30 +145,32 @@ export function LoginScreen({ onLogin, loading, error }: LoginScreenProps) {
             </div>
           </div>
 
-          <div className="flex flex-col gap-gutter-xs">
-            <span className="font-label text-label-sm text-light-on-surface">
-              Demo workspace role
-            </span>
-            <div className="grid grid-cols-3 gap-gutter-xs">
-              {(['Admin', 'Engineer', 'Viewer'] as Role[]).map((role) => {
-                const active = selectedRole === role;
-                return (
-                  <button
-                    key={role}
-                    type="button"
-                    onClick={() => setSelectedRole(role)}
-                    className={`px-gutter-sm py-gutter-xs rounded border font-label text-label-sm transition-colors duration-state-change ${
-                      active
-                        ? 'bg-light-primary text-light-on-primary border-light-primary'
-                        : 'bg-light-surface-container-low text-light-on-surface-variant border-light-outline-variant hover:text-light-on-surface'
-                    }`}
-                  >
-                    {role}
-                  </button>
-                );
-              })}
+          {demoAllowed && (
+            <div className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-sm text-light-on-surface">
+                Demo workspace role
+              </span>
+              <div className="grid grid-cols-3 gap-gutter-xs">
+                {(['Admin', 'Engineer', 'Viewer'] as Role[]).map((role) => {
+                  const active = selectedRole === role;
+                  return (
+                    <button
+                      key={role}
+                      type="button"
+                      onClick={() => setSelectedRole(role)}
+                      className={`px-gutter-sm py-gutter-xs rounded border font-label text-label-sm transition-colors duration-state-change ${
+                        active
+                          ? 'bg-light-primary text-light-on-primary border-light-primary'
+                          : 'bg-light-surface-container-low text-light-on-surface-variant border-light-outline-variant hover:text-light-on-surface'
+                      }`}
+                    >
+                      {role}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
           <button
             type="submit"
@@ -171,6 +181,17 @@ export function LoginScreen({ onLogin, loading, error }: LoginScreenProps) {
               {loading ? 'Signing in...' : 'Sign in'}
             </span>
           </button>
+
+          {firebaseEnabled && demoAllowed && (
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void onLogin(email, selectedRole, 'demo')}
+              className="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-xs rounded border border-light-outline-variant bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-sm"
+            >
+              Continue in Demo Mode ({selectedRole})
+            </button>
+          )}
         </form>
 
         <p className="text-center font-body text-body-sm text-light-on-surface-variant">

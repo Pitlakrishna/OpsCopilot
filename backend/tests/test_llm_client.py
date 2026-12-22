@@ -226,6 +226,9 @@ def test_fastapi_returns_friendly_429_on_quota_exhaustion(tmp_path: Path) -> Non
         gemini_api_key="test-key",
         gemini_model="gemini-test-flash",
         llm_daily_request_cap=0,  # Immediate quota exhaustion
+        qdrant_url=":memory:",
+        rag_use_local_models=False,
+        otel_enabled=False,
     )
     fake_sdk = _FakeGenAIClient(lambda *_args: None)
     llm_client = GeminiClient(
