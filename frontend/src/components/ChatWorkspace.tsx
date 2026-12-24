@@ -476,7 +476,7 @@ export function ChatWorkspace({
             className="flex-1 bg-transparent border-0 focus:ring-0 focus:outline-none text-body-md text-light-on-surface placeholder:text-light-on-surface-variant"
           />
 
-          {/* <button
+          <button
             type="submit"
             disabled={streaming || !input.trim()}
             className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-colors duration-state-change disabled:opacity-50"
@@ -485,7 +485,7 @@ export function ChatWorkspace({
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               send
             </span>
-          </button> */}
+          </button>
         </form>
       </div>
     </main>
