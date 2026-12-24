@@ -111,13 +111,12 @@ function AgentProgressPills({
               </span>
             )}
             <span
-              className={`inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full border ${
-                isDone
-                  ? 'bg-success-container text-on-success-container border-light-outline-variant'
-                  : isCurrent
-                    ? 'bg-light-surface-container-lowest text-light-primary border-light-primary'
-                    : 'bg-light-surface-container-low text-light-on-surface-variant border-light-outline-variant'
-              }`}
+              className={`inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full border ${isDone
+                ? 'bg-success-container text-on-success-container border-light-outline-variant'
+                : isCurrent
+                  ? 'bg-light-surface-container-lowest text-light-primary border-light-primary'
+                  : 'bg-light-surface-container-low text-light-on-surface-variant border-light-outline-variant'
+                }`}
             >
               <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
                 {isDone ? 'check_circle' : isCurrent ? 'fact_check' : 'radio_button_unchecked'}
@@ -233,13 +232,12 @@ function TelemetrySection({
                           {err.service}
                         </td>
                         <td
-                          className={`px-gutter-sm py-gutter-sm font-body text-body-sm ${
-                            err.severity === 'critical'
-                              ? 'text-light-error'
-                              : err.severity === 'warning'
-                                ? 'text-warning'
-                                : 'text-light-on-surface'
-                          }`}
+                          className={`px-gutter-sm py-gutter-sm font-body text-body-sm ${err.severity === 'critical'
+                            ? 'text-light-error'
+                            : err.severity === 'warning'
+                              ? 'text-warning'
+                              : 'text-light-on-surface'
+                            }`}
                         >
                           {err.message}
                         </td>
@@ -291,162 +289,162 @@ export function ChatWorkspace({
     <main className="bg-light-surface flex flex-col h-full min-h-0 overflow-hidden">
       <div className="flex-1 min-h-0 overflow-y-auto scrollbar-none px-gutter-lg pt-gutter-lg pb-gutter-md">
         <div className="flex flex-col gap-gutter-lg max-w-2xl w-full mx-auto min-h-full">
-        {/* Friendly Quota Reached Banner */}
-        {quotaError && (
-          <div
-            role="alert"
-            className="rounded-md bg-warning-container border border-warning text-on-warning-container p-gutter-md flex items-start justify-between gap-gutter-md"
-          >
-            <div className="flex items-start gap-gutter-sm">
-              <span className="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">
-                hourglass_top
-              </span>
-              <div className="flex flex-col gap-gutter-xs">
-                <span className="font-label text-label-lg">AI Quota Reached</span>
-                <p className="font-body text-body-sm">{quotaError}</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onDismissQuotaError}
-              aria-label="Dismiss quota warning"
-              className="p-1 rounded hover:bg-warning/10"
+          {/* Friendly Quota Reached Banner */}
+          {quotaError && (
+            <div
+              role="alert"
+              className="rounded-md bg-warning-container border border-warning text-on-warning-container p-gutter-md flex items-start justify-between gap-gutter-md"
             >
-              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                close
-              </span>
-            </button>
-          </div>
-        )}
-
-        {/* Empty State + 4 Suggested Question Cards */}
-        {isEmpty && (
-          <section
-            aria-label="Welcome and suggested questions"
-            className="my-auto flex flex-col gap-gutter-lg"
-          >
-            <header className="flex flex-col items-center text-center gap-gutter-sm">
-              <div className="w-12 h-12 rounded-md text-light-primary flex items-center justify-center">
-                <span className="material-symbols-outlined text-headline-md" aria-hidden="true">
-                  smart_toy
+              <div className="flex items-start gap-gutter-sm">
+                <span className="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">
+                  hourglass_top
                 </span>
+                <div className="flex flex-col gap-gutter-xs">
+                  <span className="font-label text-label-lg">AI Quota Reached</span>
+                  <p className="font-body text-body-sm">{quotaError}</p>
+                </div>
               </div>
-              <h1 className="font-headline text-headline-md text-light-on-surface text-balance">
-                How can I help your team today?
-              </h1>
-              <p className="font-body text-body-md text-light-on-surface-variant text-pretty max-w-prose">
-                Ask questions across internal runbooks, postmortems, and live service telemetry with
-                verified source citations.
-              </p>
-            </header>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md">
-              {SUGGESTED_QUESTIONS.map((q) => (
-                <button
-                  key={q.title}
-                  type="button"
-                  onClick={() => void onSendMessage(q.prompt)}
-                  className="text-left rounded-md bg-light-surface-container-lowest border border-light-outline-variant hover:border-light-primary hover:bg-light-surface-container-low p-gutter-md flex flex-col gap-gutter-xs transition-colors duration-state-change"
-                >
-                  <div className="flex items-center gap-gutter-xs text-light-primary">
-                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                      {q.icon}
-                    </span>
-                    <span className="font-label text-label-lg text-light-on-surface">
-                      {q.title}
-                    </span>
-                  </div>
-                  <p className="font-body text-body-sm text-light-on-surface-variant line-clamp-2">
-                    {q.prompt}
-                  </p>
-                </button>
-              ))}
+              <button
+                type="button"
+                onClick={onDismissQuotaError}
+                aria-label="Dismiss quota warning"
+                className="p-1 rounded hover:bg-warning/10"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  close
+                </span>
+              </button>
             </div>
-          </section>
-        )}
+          )}
 
-        {/* Message History */}
-        {messages.map((msg) =>
-          msg.role === 'user' ? (
-            <div key={msg.id} className="flex justify-end">
-              <div className="rounded-md bg-light-surface-container-high border border-light-outline-variant px-gutter-md py-gutter-sm max-w-lg">
-                <p className="font-body text-body-md text-light-on-surface text-pretty">
-                  {msg.content}
+          {/* Empty State + 4 Suggested Question Cards */}
+          {isEmpty && (
+            <section
+              aria-label="Welcome and suggested questions"
+              className="my-auto flex flex-col gap-gutter-lg"
+            >
+              <header className="flex flex-col items-center text-center gap-gutter-sm">
+                <div className="w-12 h-12 rounded-md text-light-primary flex items-center justify-center">
+                  <span className="material-symbols-outlined text-headline-md" aria-hidden="true">
+                    smart_toy
+                  </span>
+                </div>
+                <h1 className="font-headline text-headline-md text-light-on-surface text-balance">
+                  How can I help your team today?
+                </h1>
+                <p className="font-body text-body-md text-light-on-surface-variant text-pretty max-w-prose">
+                  Ask questions across internal runbooks, postmortems, and live service telemetry with
+                  verified source citations.
                 </p>
+              </header>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md">
+                {SUGGESTED_QUESTIONS.map((q) => (
+                  <button
+                    key={q.title}
+                    type="button"
+                    onClick={() => void onSendMessage(q.prompt)}
+                    className="text-left rounded-md bg-light-surface-container-lowest border border-light-outline-variant hover:border-light-primary hover:bg-light-surface-container-low p-gutter-md flex flex-col gap-gutter-xs transition-colors duration-state-change"
+                  >
+                    <div className="flex items-center gap-gutter-xs text-light-primary">
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        {q.icon}
+                      </span>
+                      <span className="font-label text-label-lg text-light-on-surface">
+                        {q.title}
+                      </span>
+                    </div>
+                    <p className="font-body text-body-sm text-light-on-surface-variant line-clamp-2">
+                      {q.prompt}
+                    </p>
+                  </button>
+                ))}
               </div>
-            </div>
-          ) : (
-            <div key={msg.id} className="flex flex-col gap-gutter-sm">
-              <AgentProgressPills activeStep={null} completed />
+            </section>
+          )}
+
+          {/* Message History */}
+          {messages.map((msg) =>
+            msg.role === 'user' ? (
+              <div key={msg.id} className="flex justify-end">
+                <div className="rounded-md bg-light-surface-container-high border border-light-outline-variant px-gutter-md py-gutter-sm max-w-lg">
+                  <p className="font-body text-body-md text-light-on-surface text-pretty">
+                    {msg.content}
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div key={msg.id} className="flex flex-col gap-gutter-sm">
+                <AgentProgressPills activeStep={null} completed />
+
+                <article className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
+                  <header className="flex items-center justify-between gap-gutter-sm">
+                    <div className="flex items-center gap-gutter-sm">
+                      <span
+                        className="material-symbols-outlined text-headline-sm text-light-primary"
+                        aria-hidden="true"
+                      >
+                        smart_toy
+                      </span>
+                      <h2 className="font-title text-title-md text-light-on-surface">OpsCopilot</h2>
+                    </div>
+                    {msg.peak_badge && (
+                      <span className="inline-flex items-center gap-gutter-xs px-gutter-sm py-0.5 rounded-full bg-warning-container text-on-warning-container tabular-nums">
+                        <span className="material-symbols-outlined text-label-sm" aria-hidden="true">
+                          warning
+                        </span>
+                        <span className="font-label text-label-sm">{msg.peak_badge}</span>
+                      </span>
+                    )}
+                  </header>
+
+                  <div className="flex flex-col gap-gutter-md text-body-md text-light-on-surface">
+                    {msg.content.split('\n\n').map((para, idx) => (
+                      <p key={idx} className="text-pretty">
+                        {renderWithCitations(para, msg.citations, onSelectCitation)}
+                      </p>
+                    ))}
+                  </div>
+                </article>
+
+                <TelemetrySection
+                  metrics={msg.metrics}
+                  errors={msg.errors}
+                  citationsCount={msg.citations.length}
+                />
+              </div>
+            )
+          )}
+
+          {/* Active Streaming Turn */}
+          {streaming && (
+            <div className="flex flex-col gap-gutter-sm">
+              <AgentProgressPills activeStep={activeStep} completed={false} />
 
               <article className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
-                <header className="flex items-center justify-between gap-gutter-sm">
-                  <div className="flex items-center gap-gutter-sm">
-                    <span
-                      className="material-symbols-outlined text-headline-sm text-light-primary"
-                      aria-hidden="true"
-                    >
-                      smart_toy
-                    </span>
-                    <h2 className="font-title text-title-md text-light-on-surface">OpsCopilot</h2>
-                  </div>
-                  {msg.peak_badge && (
-                    <span className="inline-flex items-center gap-gutter-xs px-gutter-sm py-0.5 rounded-full bg-warning-container text-on-warning-container tabular-nums">
-                      <span className="material-symbols-outlined text-label-sm" aria-hidden="true">
-                        warning
-                      </span>
-                      <span className="font-label text-label-sm">{msg.peak_badge}</span>
-                    </span>
-                  )}
+                <header className="flex items-center gap-gutter-sm">
+                  <span
+                    className="material-symbols-outlined text-headline-sm text-light-primary"
+                    aria-hidden="true"
+                  >
+                    smart_toy
+                  </span>
+                  <h2 className="font-title text-title-md text-light-on-surface">OpsCopilot</h2>
                 </header>
-
-                <div className="flex flex-col gap-gutter-md text-body-md text-light-on-surface">
-                  {msg.content.split('\n\n').map((para, idx) => (
-                    <p key={idx} className="text-pretty">
-                      {renderWithCitations(para, msg.citations, onSelectCitation)}
-                    </p>
-                  ))}
-                </div>
+                <p className="text-body-md text-light-on-surface text-pretty">
+                  {streamingText
+                    ? renderWithCitations(streamingText, streamingCitations, onSelectCitation)
+                    : 'Running multi-agent verification pipeline...'}
+                </p>
               </article>
 
               <TelemetrySection
-                metrics={msg.metrics}
-                errors={msg.errors}
-                citationsCount={msg.citations.length}
+                metrics={streamingMetrics}
+                errors={streamingErrors}
+                citationsCount={streamingCitations.length}
               />
             </div>
-          )
-        )}
-
-        {/* Active Streaming Turn */}
-        {streaming && (
-          <div className="flex flex-col gap-gutter-sm">
-            <AgentProgressPills activeStep={activeStep} completed={false} />
-
-            <article className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
-              <header className="flex items-center gap-gutter-sm">
-                <span
-                  className="material-symbols-outlined text-headline-sm text-light-primary"
-                  aria-hidden="true"
-                >
-                  smart_toy
-                </span>
-                <h2 className="font-title text-title-md text-light-on-surface">OpsCopilot</h2>
-              </header>
-              <p className="text-body-md text-light-on-surface text-pretty">
-                {streamingText
-                  ? renderWithCitations(streamingText, streamingCitations, onSelectCitation)
-                  : 'Running multi-agent verification pipeline...'}
-              </p>
-            </article>
-
-            <TelemetrySection
-              metrics={streamingMetrics}
-              errors={streamingErrors}
-              citationsCount={streamingCitations.length}
-            />
-          </div>
-        )}
+          )}
           <div ref={bottomRef} />
         </div>
       </div>
@@ -478,7 +476,7 @@ export function ChatWorkspace({
             className="flex-1 bg-transparent border-0 focus:ring-0 focus:outline-none text-body-md text-light-on-surface placeholder:text-light-on-surface-variant"
           />
 
-          <button
+          {/* <button
             type="submit"
             disabled={streaming || !input.trim()}
             className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-colors duration-state-change disabled:opacity-50"
@@ -487,7 +485,7 @@ export function ChatWorkspace({
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               send
             </span>
-          </button>
+          </button> */}
         </form>
       </div>
     </main>
