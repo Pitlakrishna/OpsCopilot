@@ -8,76 +8,156 @@ import type {
 } from '../types/api';
 import { LatencySeriesChart } from './charts/LatencySeriesChart';
 
+export interface ChatErrorState {
+  kind: 'quota' | 'error';
+  message: string;
+}
+
 interface ChatWorkspaceProps {
   messages: ConversationMessage[];
   streaming: boolean;
   activeStep: AgentStep | null;
+  streamingSteps: AgentStep[];
   streamingText: string;
   streamingCitations: Citation[];
   streamingMetrics: ServiceMetricsQueryResult | null;
   streamingErrors: ServiceErrorRecord[];
-  quotaError: string | null;
-  onDismissQuotaError: () => void;
+  errorState: ChatErrorState | null;
+  onDismissError: () => void;
   onSendMessage: (query: string) => Promise<void>;
+  onStopStreaming: () => void;
   onSelectCitation: (citationId: number, citations: Citation[]) => void;
-  onOpenDocuments: () => void;
 }
 
 const SUGGESTED_QUESTIONS = [
   {
-    title: 'Checkout 503 spike',
-    prompt: 'Why did checkout-api throw 503 errors at 14:20 UTC, and what is our rollback threshold?',
+    title: 'Latest application logs',
+    prompt: 'Show the latest logs for soft-drink-portal',
+    icon: 'receipt_long',
+  },
+  {
+    title: 'Recent error logs',
+    prompt: 'Show recent error logs for soft-drink-portal',
+    icon: 'error',
+  },
+  {
+    title: 'Warning & timeout logs',
+    prompt: 'Check warning logs for soft-drink-portal in the last 24h',
     icon: 'warning',
   },
   {
-    title: '24h API latency & errors',
-    prompt: 'Show API latency over the last 24h and the top 5 recent errors across our core services.',
-    icon: 'show_chart',
-  },
-  {
-    title: 'DB pool sizing rules',
-    prompt: 'What is our pgbouncer pool configuration and max active connections for checkout-api?',
-    icon: 'storage',
-  },
-  {
-    title: 'Auth rate-limit audit',
-    prompt: 'Check auth-service 429 rate_limit_exceeded events and recent incident severity.',
-    icon: 'shield',
+    title: 'API traffic summary',
+    prompt: 'Summarize recent API request logs from Grafana Loki',
+    icon: 'analytics',
   },
 ];
 
-function renderWithCitations(
+function formatTimestampShort(ts: string): string {
+  if (!ts) return '—';
+  if (ts.length >= 19 && ts.includes('T')) {
+    return ts.slice(11, 19);
+  }
+  const d = new Date(ts);
+  if (!Number.isNaN(d.getTime())) {
+    return d.toISOString().slice(11, 19);
+  }
+  return ts;
+}
+
+function renderInlineFormatting(
+  text: string,
+  citations: Citation[],
+  onSelectCitation: (id: number, citations: Citation[]) => void,
+  keyPrefix: string
+) {
+  // Tokenize safely into citations [n], inline code `...`, and bold **...** without innerHTML
+  const tokens = text.split(/(\[\d+\]|`[^`]+`|\*\*[^*]+\*\*)/g);
+  return tokens.map((tok, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    const citeMatch = /^\[(\d+)\]$/.exec(tok);
+    if (citeMatch) {
+      const id = Number(citeMatch[1]);
+      return (
+        <button
+          key={key}
+          type="button"
+          onClick={() => onSelectCitation(id, citations)}
+          aria-label={`Inspect citation ${id}`}
+          className="inline-flex items-center px-gutter-xs py-0.5 mx-0.5 rounded-sm bg-light-surface-container-low text-light-primary border border-light-outline-variant hover:border-light-primary font-mono text-mono-sm transition-colors duration-state-change"
+        >
+          [{id}]
+        </button>
+      );
+    }
+    if (tok.startsWith('`') && tok.endsWith('`') && tok.length >= 2) {
+      return (
+        <code
+          key={key}
+          className="px-1 py-0.5 rounded bg-light-surface-container-low border border-light-outline-variant font-mono text-mono-sm break-words [overflow-wrap:anywhere]"
+        >
+          {tok.slice(1, -1)}
+        </code>
+      );
+    }
+    if (tok.startsWith('**') && tok.endsWith('**') && tok.length >= 4) {
+      return (
+        <strong key={key} className="font-semibold text-light-on-surface">
+          {tok.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <Fragment key={key}>{tok}</Fragment>;
+  });
+}
+
+function renderMessageContent(
   text: string,
   citations: Citation[],
   onSelectCitation: (id: number, citations: Citation[]) => void
 ) {
-  const parts = text.split(/(\[\d+\])/g);
-  return parts.map((part, idx) => {
-    const match = /^\[(\d+)\]$/.exec(part);
-    if (!match) {
-      return <Fragment key={idx}>{part}</Fragment>;
+  const blocks = text.split(/\n{2,}/).filter((b) => b.trim().length > 0);
+  return blocks.map((block, bIdx) => {
+    const lines = block.split('\n');
+    const isBulletList = lines.every((l) => /^\s*[-*]\s+/.test(l));
+    if (isBulletList) {
+      return (
+        <ul key={`b-${bIdx}`} className="list-disc pl-5 flex flex-col gap-1">
+          {lines.map((line, lIdx) => (
+            <li key={`li-${bIdx}-${lIdx}`} className="text-pretty break-words [overflow-wrap:anywhere]">
+              {renderInlineFormatting(
+                line.replace(/^\s*[-*]\s+/, ''),
+                citations,
+                onSelectCitation,
+                `ul-${bIdx}-${lIdx}`
+              )}
+            </li>
+          ))}
+        </ul>
+      );
     }
-    const id = Number(match[1]);
     return (
-      <button
-        key={idx}
-        type="button"
-        onClick={() => onSelectCitation(id, citations)}
-        aria-label={`Inspect citation ${id}`}
-        className="inline-flex items-center px-gutter-xs py-0.5 mx-0.5 rounded-sm bg-light-surface-container-low text-light-primary border border-light-outline-variant hover:border-light-primary font-mono text-mono-sm transition-colors duration-state-change"
-      >
-        [{id}]
-      </button>
+      <p key={`p-${bIdx}`} className="text-pretty break-words [overflow-wrap:anywhere]">
+        {lines.map((line, lIdx) => (
+          <Fragment key={`ln-${bIdx}-${lIdx}`}>
+            {lIdx > 0 && <br />}
+            {renderInlineFormatting(line, citations, onSelectCitation, `p-${bIdx}-${lIdx}`)}
+          </Fragment>
+        ))}
+      </p>
     );
   });
 }
 
 function AgentProgressPills({
   activeStep,
+  completedSteps,
   completed,
+  fallbackReason,
 }: {
   activeStep: AgentStep | null;
+  completedSteps?: AgentStep[];
   completed: boolean;
+  fallbackReason?: string | null;
 }) {
   const steps: { key: AgentStep; label: string }[] = [
     { key: 'routing', label: 'Routing' },
@@ -85,26 +165,27 @@ function AgentProgressPills({
     { key: 'verifying', label: 'Verifying' },
   ];
 
-  const activeIdx = completed
-    ? 3
-    : activeStep === 'routing'
-      ? 0
-      : activeStep === 'retrieving'
-        ? 1
-        : activeStep === 'verifying'
-          ? 2
-          : -1;
+  const hasExplicitSteps = Array.isArray(completedSteps) && completedSteps.length > 0;
+  const activeIdx = activeStep ? steps.findIndex((s) => s.key === activeStep) : -1;
 
   return (
     <div className="flex items-center gap-gutter-sm flex-wrap" aria-label="Agent progress">
       {steps.map((st, idx) => {
-        const isDone = idx < activeIdx;
-        const isCurrent = idx === activeIdx && !completed;
+        const isDone = completed
+          ? hasExplicitSteps
+            ? completedSteps.includes(st.key)
+            : fallbackReason === 'rejected'
+              ? st.key === 'routing'
+              : true
+          : hasExplicitSteps
+            ? completedSteps.includes(st.key) && st.key !== activeStep
+            : idx < activeIdx;
+        const isCurrent = !completed && st.key === activeStep;
         return (
           <Fragment key={st.key}>
             {idx > 0 && (
               <span
-                className="material-symbols-outlined text-body-sm text-light-on-surface-variant"
+                className="material-symbols-outlined text-body-sm text-light-on-surface-variant select-none"
                 aria-hidden="true"
               >
                 chevron_right
@@ -118,7 +199,7 @@ function AgentProgressPills({
                   : 'bg-light-surface-container-low text-light-on-surface-variant border-light-outline-variant'
                 }`}
             >
-              <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
+              <span className="material-symbols-outlined text-body-sm select-none" aria-hidden="true">
                 {isDone ? 'check_circle' : isCurrent ? 'fact_check' : 'radio_button_unchecked'}
               </span>
               <span className="font-label text-label-sm">{st.label}</span>
@@ -126,6 +207,11 @@ function AgentProgressPills({
           </Fragment>
         );
       })}
+      {completed && fallbackReason === 'rejected' && (
+        <span className="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full border bg-warning-container text-on-warning-container border-warning font-label text-label-sm">
+          Guardrail / Refused
+        </span>
+      )}
     </div>
   );
 }
@@ -142,18 +228,21 @@ function TelemetrySection({
   if (!metrics && (!errors || errors.length === 0)) return null;
 
   const latestPoint = metrics?.points[metrics.points.length - 1];
-  const peakPool = metrics?.points.reduce(
-    (max, p) => (p.db_pool_active > max.db_pool_active ? p : max),
-    metrics.points[0] ?? { db_pool_active: 100, db_pool_max: 100 }
-  );
+  const peakPool =
+    metrics && metrics.points.length > 0
+      ? metrics.points.reduce(
+          (max, p) => (p.db_pool_active > max.db_pool_active ? p : max),
+          metrics.points[0]
+        )
+      : null;
 
   return (
     <div className="flex flex-col gap-gutter-md">
       {metrics && (
-        <div className="rounded-md bg-light-surface-container-low border border-light-outline-variant p-gutter-md grid grid-cols-3 gap-gutter-md">
+        <div className="rounded-md bg-light-surface-container-low border border-light-outline-variant p-gutter-md grid grid-cols-1 sm:grid-cols-3 gap-gutter-md">
           <div className="flex flex-col gap-gutter-xs">
             <span className="font-label text-label-sm text-light-on-surface-variant">
-              Peak 503 Rate
+              {metrics.citation.doc_id === 'grafana-loki-volume' ? 'Error Rate' : 'Peak 503 Rate'}
             </span>
             <span className="font-mono text-title-md text-warning tabular-nums">
               {metrics.peak_503_rate_pct.toFixed(1)}%
@@ -161,19 +250,26 @@ function TelemetrySection({
           </div>
           <div className="flex flex-col gap-gutter-xs">
             <span className="font-label text-label-sm text-light-on-surface-variant">
-              DB Pool Usage
+              {metrics.citation.doc_id === 'grafana-loki-volume' ? 'Peak Volume' : 'DB Pool Usage'}
             </span>
             <span className="font-mono text-title-md text-light-on-surface tabular-nums">
-              {peakPool?.db_pool_active ?? latestPoint?.db_pool_active ?? 0} /{' '}
-              {peakPool?.db_pool_max ?? latestPoint?.db_pool_max ?? 100}
+              {metrics.citation.doc_id === 'grafana-loki-volume'
+                ? `${Math.round(metrics.peak_p95_ms)} logs/min`
+                : peakPool || latestPoint
+                  ? `${peakPool?.db_pool_active ?? latestPoint?.db_pool_active ?? 0} / ${peakPool?.db_pool_max ?? latestPoint?.db_pool_max ?? 0}`
+                  : 'N/A'}
             </span>
           </div>
           <div className="flex flex-col gap-gutter-xs">
             <span className="font-label text-label-sm text-light-on-surface-variant">
               Grounding
             </span>
-            <span className="font-mono text-title-md text-success tabular-nums">
-              {citationsCount} / {citationsCount} Verified
+            <span
+              className={`font-mono text-title-md tabular-nums ${
+                citationsCount > 0 ? 'text-success' : 'text-light-on-surface-variant'
+              }`}
+            >
+              {citationsCount > 0 ? `${citationsCount} / ${citationsCount} Verified` : '0 Cited'}
             </span>
           </div>
         </div>
@@ -190,6 +286,7 @@ function TelemetrySection({
               baselineMs={metrics.baseline_p95_ms}
               peakMs={metrics.peak_p95_ms}
               peakTimestamp={metrics.peak_timestamp}
+              isLogVolume={metrics.citation.doc_id === 'grafana-loki-volume'}
             />
           )}
 
@@ -226,7 +323,7 @@ function TelemetrySection({
                         className="hover:bg-light-surface-container-low transition-colors duration-state-change"
                       >
                         <td className="px-gutter-sm py-gutter-sm font-mono text-mono-sm text-light-on-surface-variant tabular-nums whitespace-nowrap">
-                          {err.timestamp.slice(11, 19)}
+                          {formatTimestampShort(err.timestamp)}
                         </td>
                         <td className="px-gutter-sm py-gutter-sm font-mono text-mono-sm text-light-secondary whitespace-nowrap">
                           {err.service}
@@ -258,15 +355,16 @@ export function ChatWorkspace({
   messages,
   streaming,
   activeStep,
+  streamingSteps,
   streamingText,
   streamingCitations,
   streamingMetrics,
   streamingErrors,
-  quotaError,
-  onDismissQuotaError,
+  errorState,
+  onDismissError,
   onSendMessage,
+  onStopStreaming,
   onSelectCitation,
-  onOpenDocuments,
 }: ChatWorkspaceProps) {
   const [input, setInput] = useState('');
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -289,28 +387,36 @@ export function ChatWorkspace({
     <main className="bg-light-surface flex flex-col h-full min-h-0 overflow-hidden">
       <div className="flex-1 min-h-0 overflow-y-auto scrollbar-none px-gutter-lg pt-gutter-lg pb-gutter-md">
         <div className="flex flex-col gap-gutter-lg max-w-2xl w-full mx-auto min-h-full">
-          {/* Friendly Quota Reached Banner */}
-          {quotaError && (
+          {/* Error / Quota Banner */}
+          {errorState && (
             <div
               role="alert"
-              className="rounded-md bg-warning-container border border-warning text-on-warning-container p-gutter-md flex items-start justify-between gap-gutter-md"
+              className={`rounded-md border p-gutter-md flex items-start justify-between gap-gutter-md ${
+                errorState.kind === 'quota'
+                  ? 'bg-warning-container border-warning text-on-warning-container'
+                  : 'bg-light-error-container border-light-error text-light-on-error-container'
+              }`}
             >
-              <div className="flex items-start gap-gutter-sm">
-                <span className="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">
-                  hourglass_top
+              <div className="flex items-start gap-gutter-sm min-w-0">
+                <span className="material-symbols-outlined text-title-md shrink-0 select-none" aria-hidden="true">
+                  {errorState.kind === 'quota' ? 'hourglass_top' : 'error'}
                 </span>
-                <div className="flex flex-col gap-gutter-xs">
-                  <span className="font-label text-label-lg">AI Quota Reached</span>
-                  <p className="font-body text-body-sm">{quotaError}</p>
+                <div className="flex flex-col gap-gutter-xs min-w-0">
+                  <span className="font-label text-label-lg">
+                    {errorState.kind === 'quota' ? 'AI Quota Reached' : 'Request Failed'}
+                  </span>
+                  <p className="font-body text-body-sm break-words [overflow-wrap:anywhere]">
+                    {errorState.message}
+                  </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={onDismissQuotaError}
-                aria-label="Dismiss quota warning"
-                className="p-1 rounded hover:bg-warning/10"
+                onClick={onDismissError}
+                aria-label="Dismiss error message"
+                className="p-1 rounded hover:bg-black/5 shrink-0"
               >
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                <span className="material-symbols-outlined text-title-md select-none" aria-hidden="true">
                   close
                 </span>
               </button>
@@ -367,21 +473,26 @@ export function ChatWorkspace({
           {messages.map((msg) =>
             msg.role === 'user' ? (
               <div key={msg.id} className="flex justify-end">
-                <div className="rounded-md bg-light-surface-container-high border border-light-outline-variant px-gutter-md py-gutter-sm max-w-lg">
-                  <p className="font-body text-body-md text-light-on-surface text-pretty">
+                <div className="rounded-md bg-light-surface-container-high border border-light-outline-variant px-gutter-md py-gutter-sm max-w-lg min-w-0">
+                  <p className="font-body text-body-md text-light-on-surface text-pretty break-words [overflow-wrap:anywhere]">
                     {msg.content}
                   </p>
                 </div>
               </div>
             ) : (
               <div key={msg.id} className="flex flex-col gap-gutter-sm">
-                <AgentProgressPills activeStep={null} completed />
+                <AgentProgressPills
+                  activeStep={null}
+                  completedSteps={msg.steps}
+                  completed
+                  fallbackReason={msg.fallback_reason}
+                />
 
-                <article className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
+                <article className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg flex flex-col gap-gutter-md min-w-0">
                   <header className="flex items-center justify-between gap-gutter-sm">
                     <div className="flex items-center gap-gutter-sm">
                       <span
-                        className="material-symbols-outlined text-headline-sm text-light-primary"
+                        className="material-symbols-outlined text-headline-sm text-light-primary select-none"
                         aria-hidden="true"
                       >
                         smart_toy
@@ -390,7 +501,7 @@ export function ChatWorkspace({
                     </div>
                     {msg.peak_badge && (
                       <span className="inline-flex items-center gap-gutter-xs px-gutter-sm py-0.5 rounded-full bg-warning-container text-on-warning-container tabular-nums">
-                        <span className="material-symbols-outlined text-label-sm" aria-hidden="true">
+                        <span className="material-symbols-outlined text-label-sm select-none" aria-hidden="true">
                           warning
                         </span>
                         <span className="font-label text-label-sm">{msg.peak_badge}</span>
@@ -398,12 +509,8 @@ export function ChatWorkspace({
                     )}
                   </header>
 
-                  <div className="flex flex-col gap-gutter-md text-body-md text-light-on-surface">
-                    {msg.content.split('\n\n').map((para, idx) => (
-                      <p key={idx} className="text-pretty">
-                        {renderWithCitations(para, msg.citations, onSelectCitation)}
-                      </p>
-                    ))}
+                  <div className="flex flex-col gap-gutter-md text-body-md text-light-on-surface min-w-0">
+                    {renderMessageContent(msg.content, msg.citations, onSelectCitation)}
                   </div>
                 </article>
 
@@ -419,23 +526,36 @@ export function ChatWorkspace({
           {/* Active Streaming Turn */}
           {streaming && (
             <div className="flex flex-col gap-gutter-sm">
-              <AgentProgressPills activeStep={activeStep} completed={false} />
+              <AgentProgressPills
+                activeStep={activeStep}
+                completedSteps={streamingSteps}
+                completed={false}
+              />
 
-              <article className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
-                <header className="flex items-center gap-gutter-sm">
-                  <span
-                    className="material-symbols-outlined text-headline-sm text-light-primary"
-                    aria-hidden="true"
-                  >
-                    smart_toy
+              <article className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-lg flex flex-col gap-gutter-md min-w-0">
+                <header className="flex items-center justify-between gap-gutter-sm">
+                  <div className="flex items-center gap-gutter-sm">
+                    <span
+                      className="material-symbols-outlined text-headline-sm text-light-primary select-none"
+                      aria-hidden="true"
+                    >
+                      smart_toy
+                    </span>
+                    <h2 className="font-title text-title-md text-light-on-surface">OpsCopilot</h2>
+                  </div>
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    Thinking...
                   </span>
-                  <h2 className="font-title text-title-md text-light-on-surface">OpsCopilot</h2>
                 </header>
-                <p className="text-body-md text-light-on-surface text-pretty">
-                  {streamingText
-                    ? renderWithCitations(streamingText, streamingCitations, onSelectCitation)
-                    : 'Running multi-agent verification pipeline...'}
-                </p>
+                <div className="flex flex-col gap-gutter-md text-body-md text-light-on-surface min-w-0">
+                  {streamingText ? (
+                    renderMessageContent(streamingText, streamingCitations, onSelectCitation)
+                  ) : (
+                    <p className="text-light-on-surface-variant">
+                      Running multi-agent verification pipeline...
+                    </p>
+                  )}
+                </div>
               </article>
 
               <TelemetrySection
@@ -455,37 +575,40 @@ export function ChatWorkspace({
           onSubmit={(e) => void handleSubmit(e)}
           className="max-w-2xl w-full mx-auto rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-sm flex items-center gap-gutter-sm"
         >
-          <button
-            type="button"
-            onClick={onOpenDocuments}
-            aria-label="Attach document"
-            className="w-9 h-9 rounded text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-high flex items-center justify-center shrink-0 transition-colors duration-state-change"
-          >
-            <span className="material-symbols-outlined text-headline-sm" aria-hidden="true">
-              attach_file
-            </span>
-          </button>
-
           <input
             id="chat-input"
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             disabled={streaming}
-            placeholder="Ask about internal docs or live service metrics..."
+            placeholder="Ask about live Grafana Loki logs or runbooks..."
             className="flex-1 bg-transparent border-0 focus:ring-0 focus:outline-none text-body-md text-light-on-surface placeholder:text-light-on-surface-variant"
           />
 
-          <button
-            type="submit"
-            disabled={streaming || !input.trim()}
-            className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-colors duration-state-change disabled:opacity-50"
-          >
-            <span className="font-label text-label-lg">{streaming ? 'Sending' : 'Send'}</span>
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              send
-            </span>
-          </button>
+          {streaming ? (
+            <button
+              type="button"
+              onClick={onStopStreaming}
+              aria-label="Stop generating"
+              className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-error-container text-light-on-error-container border border-light-error hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-error transition-colors duration-state-change shrink-0"
+            >
+              <span className="material-symbols-outlined text-title-md select-none" aria-hidden="true">
+                stop_circle
+              </span>
+              <span className="font-label text-label-lg">Stop</span>
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!input.trim()}
+              className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-colors duration-state-change disabled:opacity-50 shrink-0"
+            >
+              <span className="font-label text-label-lg">Send</span>
+              <span className="material-symbols-outlined text-title-md select-none" aria-hidden="true">
+                send
+              </span>
+            </button>
+          )}
         </form>
       </div>
     </main>

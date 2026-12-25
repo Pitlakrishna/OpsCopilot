@@ -14,12 +14,13 @@ interface LoginScreenProps {
 }
 
 export function LoginScreen({ onLogin, loading, error }: LoginScreenProps) {
-  const [email, setEmail] = useState('alex@opscopilot.dev');
-  const [password, setPassword] = useState('opscopilot-demo');
-  const [showPassword, setShowPassword] = useState(false);
-  const [selectedRole, setSelectedRole] = useState<Role>('Engineer');
   const firebaseEnabled = isFirebaseConfigured();
   const demoAllowed = isDemoAuthAllowed();
+  const isDemoPrimary = demoAllowed && !firebaseEnabled;
+  const [email, setEmail] = useState(isDemoPrimary ? 'alex@opscopilot.dev' : '');
+  const [password, setPassword] = useState(isDemoPrimary ? 'opscopilot-demo' : '');
+  const [showPassword, setShowPassword] = useState(false);
+  const [selectedRole, setSelectedRole] = useState<Role>('Engineer');
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -116,9 +117,11 @@ export function LoginScreen({ onLogin, loading, error }: LoginScreenProps) {
               >
                 Password
               </label>
-              <span className="font-label text-label-sm text-light-primary">
-                Demo RBAC mode
-              </span>
+              {isDemoPrimary && (
+                <span className="font-label text-label-sm text-light-primary">
+                  Demo RBAC mode
+                </span>
+              )}
             </div>
             <div className="relative">
               <input

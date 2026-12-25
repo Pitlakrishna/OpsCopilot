@@ -173,6 +173,10 @@ class QdrantHybridStore:
         self.ensure_collection()
         client = self._get_client()
 
+        # Short-circuit before loading/running local embedding or reranker models on an empty store.
+        if client.count(collection_name=self._settings.qdrant_collection, exact=True).count == 0:
+            return []
+
         q_dense = self._embedder.embed_dense([query])[0]
         q_sparse = self._embedder.embed_sparse([query])[0]
 

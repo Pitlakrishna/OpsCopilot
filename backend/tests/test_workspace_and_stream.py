@@ -8,8 +8,8 @@ from app.main import create_app
 
 
 def _make_client(tmp_path: Path) -> TestClient:
-    db_path = ensure_seeded_database(tmp_path / "telemetry.db")
-    ensure_workspace_tables(db_path)
+    db_path = ensure_seeded_database(tmp_path / "telemetry.db", seed_errors=True)
+    ensure_workspace_tables(db_path, seed_sample=True)
     cfg = Settings(
         sqlite_db_path=db_path,
         gemini_api_key="",
@@ -17,6 +17,7 @@ def _make_client(tmp_path: Path) -> TestClient:
         qdrant_url=":memory:",
         rag_use_local_models=False,
         otel_enabled=False,
+        telemetry_source="sqlite",
     )
     app = create_app(settings_override=cfg)
     return TestClient(app)

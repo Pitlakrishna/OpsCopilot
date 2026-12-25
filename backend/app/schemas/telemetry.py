@@ -1,3 +1,4 @@
+from typing import Any
 from pydantic import BaseModel, Field
 
 
@@ -57,4 +58,28 @@ class RecentErrorsResult(BaseModel):
     hours: int
     total_returned: int
     errors: list[ServiceErrorRecord]
+    citation: CitationMetadata
+
+
+class LokiLogEntry(BaseModel):
+    """Single normalized log entry returned by Grafana Loki."""
+
+    timestamp: str
+    service: str
+    level: str
+    message: str
+    status_code: int | None = None
+    error_code: str | None = None
+    labels: dict[str, str] = Field(default_factory=dict)
+    raw_fields: dict[str, Any] = Field(default_factory=dict)
+
+
+class LokiLogsResult(BaseModel):
+    """Structured result returned by fetch_loki_logs."""
+
+    service: str
+    hours: int
+    query: str
+    total_returned: int
+    logs: list[LokiLogEntry]
     citation: CitationMetadata

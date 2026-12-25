@@ -7,6 +7,7 @@ interface LatencySeriesChartProps {
   baselineMs: number;
   peakMs: number;
   peakTimestamp: string;
+  isLogVolume?: boolean;
 }
 
 export function LatencySeriesChart({
@@ -14,8 +15,10 @@ export function LatencySeriesChart({
   baselineMs,
   peakMs,
   peakTimestamp,
+  isLogVolume = false,
 }: LatencySeriesChartProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const unit = isLogVolume ? 'logs/min' : 'ms';
 
   useEffect(() => {
     const svgEl = svgRef.current;
@@ -44,7 +47,7 @@ export function LatencySeriesChart({
     if (series.length === 0) return;
 
     const xExtent = d3.extent(series, (d) => d.date) as [Date, Date];
-    const maxVal = Math.max(1500, d3.max(series, (d) => d.value) ?? 1500);
+    const maxVal = Math.max(isLogVolume ? 1 : 1500, d3.max(series, (d) => d.value) ?? (isLogVolume ? 1 : 1500));
 
     const x = d3.scaleUtc().domain(xExtent).range([0, innerWidth]);
     const y = d3.scaleLinear().domain([0, maxVal * 1.08]).nice().range([innerHeight, 0]);
@@ -135,7 +138,7 @@ export function LatencySeriesChart({
       .attr('font-weight', '600')
       .attr('fill', '#78350F')
       .attr('font-family', 'Source Code Pro, monospace')
-      .text(`${Math.round(peakPoint.value).toLocaleString()} ms`);
+      .text(`${Math.round(peakPoint.value).toLocaleString()} ${unit}`);
 
     const xTicks = x.ticks(5);
     const fmt = d3.utcFormat('%H:%M');
@@ -150,7 +153,7 @@ export function LatencySeriesChart({
       .attr('fill', '#434655')
       .attr('font-family', 'Source Code Pro, monospace')
       .text((d) => fmt(d));
-  }, [points]);
+  }, [points, isLogVolume, unit]);
 
   const peakTimeLabel = peakTimestamp ? peakTimestamp.slice(11, 16) : '14:20';
 
@@ -159,23 +162,23 @@ export function LatencySeriesChart({
       <div className="flex items-center justify-between gap-gutter-sm flex-wrap">
         <div className="flex flex-col">
           <h3 className="font-title text-title-md text-light-on-surface">
-            API latency (ms) over the last 24h
+            {isLogVolume ? 'Grafana Loki log volume (logs/min)' : 'API latency (ms) over the last 24h'}
           </h3>
           <span className="font-body text-body-sm text-light-on-surface-variant">
-            p95 response time · UTC buckets
+            {isLogVolume ? 'Live log entries per minute · UTC buckets' : 'p95 response time · UTC buckets'}
           </span>
         </div>
         <div className="flex items-center gap-gutter-md tabular-nums">
           <div className="flex items-center gap-gutter-xs">
             <span className="w-2 h-2 rounded-full bg-light-primary" aria-hidden="true" />
             <span className="font-mono text-mono-sm text-light-on-surface-variant">
-              Baseline: {Math.round(baselineMs)} ms
+              Baseline: {Math.round(baselineMs)} {unit}
             </span>
           </div>
           <div className="flex items-center gap-gutter-xs">
             <span className="w-2 h-2 rounded-full bg-warning" aria-hidden="true" />
             <span className="font-mono text-mono-sm text-warning">
-              Peak: {Math.round(peakMs).toLocaleString()} ms ({peakTimeLabel})
+              Peak: {Math.round(peakMs).toLocaleString()} {unit} ({peakTimeLabel})
             </span>
           </div>
         </div>

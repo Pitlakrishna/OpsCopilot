@@ -3,15 +3,20 @@ import type {
   ChatStreamEvent,
   ConversationDetail,
   ConversationSummary,
-  DocumentListResponse,
-  DocumentRecord,
   LoginRequest,
   LoginResponse,
-  ObservabilitySummary,
-  Role,
 } from '../types/api';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '';
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
 
 async function requestJson<T>(
   path: string,
@@ -39,7 +44,7 @@ async function requestJson<T>(
     } catch {
       // Ignore parse failure
     }
-    throw new Error(message);
+    throw new ApiError(message, res.status);
   }
 
   return (await res.json()) as T;
@@ -67,37 +72,16 @@ export function fetchConversationDetail(
   return requestJson<ConversationDetail>(`/api/v1/conversations/${conversationId}`, token);
 }
 
-export function fetchDocuments(token: string): Promise<DocumentListResponse> {
-  return requestJson<DocumentListResponse>('/api/v1/documents', token);
-}
-
-export function uploadDocument(
-  token: string,
-  file: File,
-  allowedRoles: Role[]
-): Promise<DocumentRecord> {
-  const form = new FormData();
-  form.append('file', file);
-  form.append('allowed_roles', allowedRoles.join(','));
-  return requestJson<DocumentRecord>('/api/v1/documents/upload', token, {
-    method: 'POST',
-    body: form,
-  });
-}
-
-export function loadSampleWorkspace(token: string): Promise<{ status: string; message: string }> {
-  return requestJson<{ status: string; message: string }>('/api/v1/workspace/load-sample', token, {
-    method: 'POST',
-  });
-}
-
-export function fetchObservabilitySummary(token: string): Promise<ObservabilitySummary> {
-  return requestJson<ObservabilitySummary>('/api/v1/observability/summary', token);
-}
-
 export async function streamChat(
   token: string,
-  payload: { query: string; conversation_id?: string | null; service?: string | null; hours?: number },
+  payload: {
+    query: string;
+    conversation_id?: string | null;
+    service?: string | null;
+    hours?: number;
+    user_timezone?: string | null;
+    tz_offset_minutes?: number;
+  },
   onEvent: (event: ChatStreamEvent) => void,
   signal: AbortSignal
 ): Promise<void> {
@@ -121,9 +105,16 @@ export async function streamChat(
           // ignore
         }
         onEvent({ type: 'error', code: 'quota_exceeded', message });
-        throw new Error(message);
+        throw new ApiError(message, 429);
       }
-      throw new Error(`Stream failed with HTTP ${response.status}`);
+      let message = `Stream failed with HTTP ${response.status}`;
+      try {
+        const data = (await response.json()) as { detail?: string; message?: string };
+        message = data.message ?? data.detail ?? message;
+      } catch {
+        // ignore
+      }
+      throw new ApiError(message, response.status);
     },
     onmessage(msg) {
       if (!msg.data) return;

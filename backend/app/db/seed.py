@@ -159,7 +159,11 @@ def _generate_seed_errors() -> list[tuple]:
     ]
 
 
-def ensure_seeded_database(db_path: Path, force_reseed: bool = False) -> Path:
+def ensure_seeded_database(
+    db_path: Path,
+    force_reseed: bool = False,
+    seed_errors: bool = False,
+) -> Path:
     """Create and seed the SQLite telemetry database if empty or missing."""
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -179,14 +183,18 @@ def ensure_seeded_database(db_path: Path, force_reseed: bool = False) -> Path:
                 """,
                 _generate_seed_metrics(),
             )
-            conn.executemany(
-                """
-                INSERT INTO service_errors (
-                    timestamp, service, status_code, error_code, message, severity
-                ) VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                _generate_seed_errors(),
-            )
+            if seed_errors:
+                conn.executemany(
+                    """
+                    INSERT INTO service_errors (
+                        timestamp, service, status_code, error_code, message, severity
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    _generate_seed_errors(),
+                )
+            conn.commit()
+        elif not seed_errors:
+            conn.execute("DELETE FROM service_errors")
             conn.commit()
     return db_path
 

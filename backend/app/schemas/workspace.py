@@ -70,6 +70,8 @@ class ConversationMessage(BaseModel):
     peak_badge: str | None = None
     metrics: ServiceMetricsQueryResult | None = None
     errors: list[ServiceErrorRecord] = Field(default_factory=list)
+    steps: list[Literal["routing", "retrieving", "verifying"]] = Field(default_factory=list)
+    fallback_reason: str | None = None
 
 
 class ConversationSummary(BaseModel):
@@ -96,6 +98,8 @@ class ChatStreamRequest(BaseModel):
     conversation_id: str | None = None
     service: str | None = None
     hours: int = Field(default=24, ge=1, le=168)
+    user_timezone: str | None = None
+    tz_offset_minutes: int | None = Field(default=None, ge=-840, le=840)
 
 
 class StageLatency(BaseModel):

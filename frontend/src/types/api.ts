@@ -73,24 +73,6 @@ export interface ServiceErrorRecord {
   severity: string;
 }
 
-export interface DocumentRecord {
-  id: string;
-  name: string;
-  doc_type: 'PDF' | 'MD';
-  pages: number;
-  uploaded_at: string;
-  allowed_roles: Role[];
-  status: 'Indexed' | 'Processing';
-  size_bytes: number;
-}
-
-export interface DocumentListResponse {
-  total: number;
-  indexed_count: number;
-  processing_count: number;
-  documents: DocumentRecord[];
-}
-
 export interface ConversationMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -101,12 +83,13 @@ export interface ConversationMessage {
   peak_badge?: string | null;
   metrics?: ServiceMetricsQueryResult | null;
   errors: ServiceErrorRecord[];
+  steps?: AgentStep[];
+  fallback_reason?: string | null;
 }
 
 export interface ConversationSummary {
   id: string;
   title: string;
-  group_label: 'Today' | 'Yesterday';
   updated_at: string;
 }
 
@@ -116,40 +99,21 @@ export interface ConversationDetail {
   messages: ConversationMessage[];
 }
 
-export interface StageLatency {
-  stage: string;
-  mean_ms: number;
-}
-
-export interface TraceRecord {
-  trace_id: string;
-  query: string;
-  duration_ms: number;
-  status: 'Success' | 'Slow' | 'Error';
-  created_at: string;
-}
-
-export interface ObservabilitySummary {
-  avg_response_ms: number;
-  p95_response_ms: number;
-  delta_pct: number;
-  tokens_used_today: number;
-  requests_today: number;
-  avg_tokens_per_request: number;
-  quota_remaining_pct: number;
-  quota_remaining_tokens: number;
-  citation_accuracy_pct: number;
-  citation_delta_pct: number;
-  stage_latencies: StageLatency[];
-  recent_traces: TraceRecord[];
-}
-
 export type AgentStep = 'routing' | 'retrieving' | 'verifying';
 
 export type ChatStreamEvent =
   | { type: 'status'; step: AgentStep }
-  | { type: 'telemetry'; metrics: ServiceMetricsQueryResult; errors: ServiceErrorRecord[] }
+  | { type: 'telemetry'; metrics: ServiceMetricsQueryResult | null; errors: ServiceErrorRecord[] }
   | { type: 'token'; text: string }
   | { type: 'citations'; citations: Citation[] }
-  | { type: 'done'; conversation_id: string; trace_id: string; peak_badge: string; total_ms: number }
+  | {
+      type: 'done';
+      conversation_id: string;
+      trace_id: string;
+      peak_badge: string;
+      total_ms: number;
+      used_tools?: string[];
+      steps?: AgentStep[];
+      fallback_reason?: string | null;
+    }
   | { type: 'error'; code: string; message: string };

@@ -1,5 +1,5 @@
 from pathlib import Path
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.db.seed import ANCHOR_END_UTC, ensure_seeded_database, get_readonly_connection
 from app.schemas.telemetry import (
     CitationMetadata,
@@ -8,6 +8,8 @@ from app.schemas.telemetry import (
     ServiceMetricPoint,
     ServiceMetricsQueryResult,
 )
+
+SQLITE_SERVICES: tuple[str, ...] = ("checkout-api", "payments-gw", "auth-service", "worker-rag")
 
 
 def _resolve_db_path(db_path: Path | None) -> Path:
@@ -184,4 +186,44 @@ def fetch_recent_errors(
             score=1.0,
             snippet=f"Top {len(errors)} error events over {clamped_hours}h: {codes}.",
         ),
+    )
+
+
+def resolve_recent_errors(
+    service: str | None = None,
+    limit: int = 5,
+    hours: int = 24,
+    *,
+    start_utc=None,
+    end_utc=None,
+    settings: Settings | None = None,
+) -> RecentErrorsResult:
+    """Single routing boundary selecting Loki vs SQLite for error telemetry."""
+    cfg = settings or get_settings()
+    use_loki = False
+    if cfg.telemetry_source == "loki":
+        use_loki = True
+    elif cfg.telemetry_source == "hybrid" and cfg.loki_configured:
+        use_loki = service is None or service not in SQLITE_SERVICES
+
+    if use_loki:
+        from app.tools.loki_tools import fetch_loki_errors
+
+        err_kwargs: dict = {
+            "service": service,
+            "limit": limit,
+            "hours": hours,
+            "settings": cfg,
+        }
+        if start_utc is not None:
+            err_kwargs["start_utc"] = start_utc
+        if end_utc is not None:
+            err_kwargs["end_utc"] = end_utc
+        return fetch_loki_errors(**err_kwargs)
+
+    return fetch_recent_errors(
+        service=service,
+        limit=limit,
+        hours=hours,
+        db_path=cfg.sqlite_db_path,
     )

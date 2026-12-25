@@ -1,20 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChatWorkspace } from './components/ChatWorkspace';
-import { DocumentLibrary } from './components/DocumentLibrary';
+import { ChatWorkspace, type ChatErrorState } from './components/ChatWorkspace';
 import { LoginScreen } from './components/LoginScreen';
-import { ObservabilityDashboard } from './components/ObservabilityDashboard';
-import { Sidebar, type ActiveView } from './components/Sidebar';
+import { Sidebar } from './components/Sidebar';
 import { SourcesDrawer } from './components/SourcesDrawer';
 import {
+  ApiError,
   fetchConversationDetail,
   fetchConversations,
   fetchCurrentUser,
-  fetchDocuments,
-  fetchObservabilitySummary,
-  loadSampleWorkspace,
   login,
   streamChat,
-  uploadDocument,
 } from './lib/api';
 import {
   isFirebaseConfigured,
@@ -27,8 +22,6 @@ import type {
   Citation,
   ConversationMessage,
   ConversationSummary,
-  DocumentListResponse,
-  ObservabilitySummary,
   Role,
   ServiceErrorRecord,
   ServiceMetricsQueryResult,
@@ -52,7 +45,6 @@ export function App() {
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [activeView, setActiveView] = useState<ActiveView>('chat');
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
@@ -62,22 +54,19 @@ export function App() {
 
   const [streaming, setStreaming] = useState(false);
   const [activeStep, setActiveStep] = useState<AgentStep | null>(null);
+  const [streamingSteps, setStreamingSteps] = useState<AgentStep[]>([]);
   const [streamingText, setStreamingText] = useState('');
   const [streamingCitations, setStreamingCitations] = useState<Citation[]>([]);
   const [streamingMetrics, setStreamingMetrics] = useState<ServiceMetricsQueryResult | null>(null);
   const [streamingErrors, setStreamingErrors] = useState<ServiceErrorRecord[]>([]);
-  const [quotaError, setQuotaError] = useState<string | null>(null);
-
-  const [docsData, setDocsData] = useState<DocumentListResponse | null>(null);
-  const [docsLoading, setDocsLoading] = useState(false);
-  const [docsUploading, setDocsUploading] = useState(false);
-  const [docsError, setDocsError] = useState<string | null>(null);
-
-  const [obsSummary, setObsSummary] = useState<ObservabilitySummary | null>(null);
-  const [obsLoading, setObsLoading] = useState(false);
-  const [loadingSample, setLoadingSample] = useState(false);
+  const [errorState, setErrorState] = useState<ChatErrorState | null>(null);
+  const [mobileChatsOpen, setMobileChatsOpen] = useState(false);
+  const [mobileSourcesOpen, setMobileSourcesOpen] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const userAbortedRef = useRef(false);
+  const selectSeqRef = useRef(0);
+  const didInitRef = useRef(false);
 
   const refreshConversations = useCallback(async (tok: string) => {
     const list = await fetchConversations(tok);
@@ -85,58 +74,89 @@ export function App() {
     return list;
   }, []);
 
-  const refreshDocuments = useCallback(async (tok: string) => {
-    setDocsLoading(true);
-    setDocsError(null);
-    try {
-      const res = await fetchDocuments(tok);
-      setDocsData(res);
-    } catch (err) {
-      setDocsError(err instanceof Error ? err.message : 'Failed to load documents');
-    } finally {
-      setDocsLoading(false);
-    }
-  }, []);
-
-  const refreshObservability = useCallback(async (tok: string) => {
-    setObsLoading(true);
-    try {
-      const res = await fetchObservabilitySummary(tok);
-      setObsSummary(res);
-    } finally {
-      setObsLoading(false);
-    }
+  const clearSessionState = useCallback(() => {
+    userAbortedRef.current = true;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    localStorage.removeItem(STORAGE_TOKEN_KEY);
+    localStorage.removeItem(STORAGE_USER_KEY);
+    setToken(null);
+    setUser(null);
+    setConversations([]);
+    setMessages([]);
+    setActiveConversationId(null);
+    setDrawerCitations([]);
+    setSelectedCitationId(null);
+    setStreaming(false);
+    setActiveStep(null);
+    setStreamingSteps([]);
+    setStreamingText('');
+    setStreamingCitations([]);
+    setStreamingMetrics(null);
+    setStreamingErrors([]);
+    setErrorState(null);
+    setMobileChatsOpen(false);
+    setMobileSourcesOpen(false);
   }, []);
 
   const handleSelectConversation = useCallback(
     async (id: string, tokOverride?: string) => {
       const tok = tokOverride ?? token;
       if (!tok) return;
-      setActiveView('chat');
+      const seq = ++selectSeqRef.current;
       setActiveConversationId(id);
-      const detail = await fetchConversationDetail(tok, id);
-      setMessages(detail.messages);
-      const lastAssistant = [...detail.messages].reverse().find((m) => m.role === 'assistant');
-      const cites = lastAssistant?.citations ?? [];
-      setDrawerCitations(cites);
-      setSelectedCitationId(cites[0]?.citation_id ?? null);
+      setErrorState(null);
+      setMobileChatsOpen(false);
+      try {
+        const detail = await fetchConversationDetail(tok, id);
+        if (seq !== selectSeqRef.current) return;
+        setMessages(detail.messages);
+        const lastAssistant = [...detail.messages].reverse().find((m) => m.role === 'assistant');
+        const cites = lastAssistant?.citations ?? [];
+        setDrawerCitations(cites);
+        setSelectedCitationId(cites[0]?.citation_id ?? null);
+      } catch (err) {
+        if (seq !== selectSeqRef.current) return;
+        if (err instanceof ApiError && err.status === 401) {
+          clearSessionState();
+          setAuthError('Your session expired. Please sign in again.');
+          return;
+        }
+        setErrorState({
+          kind: 'error',
+          message: err instanceof Error ? err.message : 'Failed to load conversation.',
+        });
+      }
     },
-    [token]
+    [token, clearSessionState]
   );
 
   useEffect(() => {
-    if (!token) return;
+    if (!token) {
+      didInitRef.current = false;
+      return;
+    }
+    if (didInitRef.current) return;
+    didInitRef.current = true;
     void (async () => {
       try {
         const list = await refreshConversations(token);
-        if (list.length > 0 && !activeConversationId) {
+        if (list.length > 0) {
           await handleSelectConversation(list[0].id, token);
         }
-      } catch {
-        // Token expired or backend offline
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          clearSessionState();
+          setAuthError('Your session expired. Please sign in again.');
+        } else {
+          setErrorState({
+            kind: 'error',
+            message: 'Unable to reach the OpsCopilot API server. Verify the backend is running.',
+          });
+        }
       }
     })();
-  }, [token, activeConversationId, refreshConversations, handleSelectConversation]);
+  }, [token, refreshConversations, handleSelectConversation, clearSessionState]);
 
   const handleLogin = async (
     email: string,
@@ -175,74 +195,38 @@ export function App() {
   };
 
   const handleLogout = () => {
-    abortRef.current?.abort();
     void signOutFirebase();
-    localStorage.removeItem(STORAGE_TOKEN_KEY);
-    localStorage.removeItem(STORAGE_USER_KEY);
-    setToken(null);
-    setUser(null);
-    setConversations([]);
-    setMessages([]);
-    setActiveConversationId(null);
-    setDrawerCitations([]);
+    clearSessionState();
+  };
+
+  const handleStopStreaming = () => {
+    userAbortedRef.current = true;
+    abortRef.current?.abort();
   };
 
   const handleNewChat = () => {
-    setActiveView('chat');
+    userAbortedRef.current = true;
+    abortRef.current?.abort();
+    selectSeqRef.current += 1;
+    setStreaming(false);
+    setActiveStep(null);
+    setStreamingSteps([]);
+    setStreamingText('');
+    setStreamingCitations([]);
+    setStreamingMetrics(null);
+    setStreamingErrors([]);
     setActiveConversationId(null);
     setMessages([]);
     setDrawerCitations([]);
     setSelectedCitationId(null);
-    setQuotaError(null);
-  };
-
-  const handleSelectView = (view: ActiveView) => {
-    setActiveView(view);
-    if (!token) return;
-    if (view === 'documents') {
-      void refreshDocuments(token);
-    } else if (view === 'observability') {
-      void refreshObservability(token);
-    }
-  };
-
-  const handleLoadSample = async () => {
-    if (!token) return;
-    setLoadingSample(true);
-    try {
-      await loadSampleWorkspace(token);
-      const list = await refreshConversations(token);
-      if (list.length > 0) {
-        await handleSelectConversation(list[0].id, token);
-      }
-      if (activeView === 'documents') {
-        await refreshDocuments(token);
-      } else if (activeView === 'observability') {
-        await refreshObservability(token);
-      }
-    } finally {
-      setLoadingSample(false);
-    }
-  };
-
-  const handleUpload = async (file: File, roles: Role[]) => {
-    if (!token) return;
-    setDocsUploading(true);
-    setDocsError(null);
-    try {
-      await uploadDocument(token, file, roles);
-      await refreshDocuments(token);
-    } catch (err) {
-      setDocsError(err instanceof Error ? err.message : 'Upload failed');
-    } finally {
-      setDocsUploading(false);
-    }
+    setErrorState(null);
+    setMobileChatsOpen(false);
   };
 
   const handleSendMessage = async (query: string) => {
     if (!token) return;
-    setQuotaError(null);
-    setActiveView('chat');
+    setErrorState(null);
+    userAbortedRef.current = false;
 
     const userMsg: ConversationMessage = {
       id: `local-${Date.now()}`,
@@ -256,6 +240,7 @@ export function App() {
     setMessages((prev) => [...prev, userMsg]);
     setStreaming(true);
     setActiveStep('routing');
+    setStreamingSteps(['routing']);
     setStreamingText('');
     setStreamingCitations([]);
     setStreamingMetrics(null);
@@ -265,6 +250,9 @@ export function App() {
     let accCitations: Citation[] = [];
     let accMetrics: ServiceMetricsQueryResult | null = null;
     let accErrors: ServiceErrorRecord[] = [];
+    let accSteps: AgentStep[] = [];
+    let accUsedTools: string[] = [];
+    let accFallbackReason: string | null = null;
     let finalConvId = activeConversationId;
     let finalPeakBadge: string | null = null;
     let hadError = false;
@@ -273,12 +261,24 @@ export function App() {
     abortRef.current = controller;
 
     try {
+      const userTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+      const tzOffsetMinutes = new Date().getTimezoneOffset();
       await streamChat(
         token,
-        { query, conversation_id: activeConversationId, hours: 24 },
+        {
+          query,
+          conversation_id: activeConversationId,
+          hours: 24,
+          user_timezone: userTimezone,
+          tz_offset_minutes: tzOffsetMinutes,
+        },
         (ev) => {
           if (ev.type === 'status') {
             setActiveStep(ev.step);
+            if (!accSteps.includes(ev.step)) {
+              accSteps = [...accSteps, ev.step];
+              setStreamingSteps(accSteps);
+            }
           } else if (ev.type === 'telemetry') {
             accMetrics = ev.metrics;
             accErrors = ev.errors;
@@ -294,14 +294,24 @@ export function App() {
             setSelectedCitationId(ev.citations[0]?.citation_id ?? null);
           } else if (ev.type === 'done') {
             finalConvId = ev.conversation_id;
-            finalPeakBadge = ev.peak_badge;
+            finalPeakBadge = ev.peak_badge || null;
+            if (ev.used_tools) accUsedTools = ev.used_tools;
+            if (ev.steps && ev.steps.length > 0) accSteps = ev.steps;
+            accFallbackReason = ev.fallback_reason ?? null;
           } else if (ev.type === 'error') {
             hadError = true;
-            setQuotaError(ev.message);
+            setErrorState({
+              kind: ev.code === 'quota_exceeded' ? 'quota' : 'error',
+              message: ev.message,
+            });
           }
         },
         controller.signal
       );
+
+      if (userAbortedRef.current) {
+        return;
+      }
 
       if (!hadError && accText) {
         const assistantMsg: ConversationMessage = {
@@ -310,24 +320,44 @@ export function App() {
           content: accText,
           created_at: new Date().toISOString(),
           citations: accCitations,
-          used_tools: ['query_service_metrics', 'fetch_recent_errors'],
+          used_tools: accUsedTools,
           peak_badge: finalPeakBadge,
           metrics: accMetrics,
           errors: accErrors,
+          steps: accSteps,
+          fallback_reason: accFallbackReason,
         };
         setMessages((prev) => [...prev, assistantMsg]);
         if (finalConvId) {
           setActiveConversationId(finalConvId);
         }
         await refreshConversations(token);
+      } else if (!hadError && !accText) {
+        setErrorState({
+          kind: 'error',
+          message: 'The assistant returned an empty response. Please try again.',
+        });
       }
     } catch (err) {
+      if (userAbortedRef.current || (err instanceof Error && err.name === 'AbortError')) {
+        return;
+      }
+      if (err instanceof ApiError && err.status === 401) {
+        clearSessionState();
+        setAuthError('Your session expired. Please sign in again.');
+        return;
+      }
       if (!hadError) {
-        setQuotaError(err instanceof Error ? err.message : 'Streaming request failed');
+        const isQuota = err instanceof ApiError && err.status === 429;
+        setErrorState({
+          kind: isQuota ? 'quota' : 'error',
+          message: err instanceof Error ? err.message : 'Streaming request failed',
+        });
       }
     } finally {
       setStreaming(false);
       setActiveStep(null);
+      setStreamingSteps([]);
       abortRef.current = null;
     }
   };
@@ -337,70 +367,122 @@ export function App() {
   }
 
   return (
-    <div
-      className={`min-h-screen lg:h-screen lg:overflow-hidden grid grid-cols-1 ${
-        activeView === 'chat'
-          ? 'lg:grid-cols-[260px_minmax(0,1fr)_320px]'
-          : 'lg:grid-cols-[260px_minmax(0,1fr)]'
-      }`}
-    >
-      <Sidebar
-        user={user}
-        activeView={activeView}
-        activeConversationId={activeConversationId}
-        conversations={conversations}
-        onNewChat={handleNewChat}
-        onSelectView={handleSelectView}
-        onSelectConversation={(id) => void handleSelectConversation(id)}
-        onLoadSampleWorkspace={() => void handleLoadSample()}
-        loadingSample={loadingSample}
-        onLogout={handleLogout}
-      />
+    <div className="h-screen overflow-hidden flex flex-col lg:grid lg:grid-cols-[260px_minmax(0,1fr)_320px]">
+      {/* Mobile Header Bar */}
+      <header className="lg:hidden shrink-0 flex items-center justify-between gap-gutter-sm px-gutter-md py-gutter-sm bg-light-surface-container-low border-b border-light-outline-variant">
+        <button
+          type="button"
+          onClick={() => setMobileChatsOpen(true)}
+          aria-label="Open chats"
+          className="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface font-label text-label-sm"
+        >
+          <span className="material-symbols-outlined text-title-md select-none" aria-hidden="true">
+            menu
+          </span>
+          <span>Chats</span>
+        </button>
 
-      {activeView === 'chat' && (
-        <>
-          <ChatWorkspace
-            messages={messages}
-            streaming={streaming}
-            activeStep={activeStep}
-            streamingText={streamingText}
-            streamingCitations={streamingCitations}
-            streamingMetrics={streamingMetrics}
-            streamingErrors={streamingErrors}
-            quotaError={quotaError}
-            onDismissQuotaError={() => setQuotaError(null)}
-            onSendMessage={handleSendMessage}
-            onSelectCitation={(id, cites) => {
-              setDrawerCitations(cites);
-              setSelectedCitationId(id);
-            }}
-            onOpenDocuments={() => handleSelectView('documents')}
+        <span className="font-headline text-title-md text-light-on-surface">OpsCopilot</span>
+
+        <button
+          type="button"
+          onClick={() => setMobileSourcesOpen(true)}
+          aria-label="Open sources"
+          className="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface font-label text-label-sm tabular-nums"
+        >
+          <span className="material-symbols-outlined text-title-md select-none" aria-hidden="true">
+            menu_book
+          </span>
+          <span>{drawerCitations.length}</span>
+        </button>
+      </header>
+
+      {/* Desktop Sidebar */}
+      <div className="hidden lg:block lg:h-full lg:min-h-0">
+        <Sidebar
+          user={user}
+          activeConversationId={activeConversationId}
+          conversations={conversations}
+          onNewChat={handleNewChat}
+          onSelectConversation={(id) => void handleSelectConversation(id)}
+          onLogout={handleLogout}
+        />
+      </div>
+
+      {/* Mobile Sidebar Slide-Over */}
+      {mobileChatsOpen && (
+        <div className="lg:hidden fixed inset-0 z-40 flex">
+          <button
+            type="button"
+            aria-label="Close chats backdrop"
+            className="fixed inset-0 bg-black/30"
+            onClick={() => setMobileChatsOpen(false)}
           />
-          <SourcesDrawer
-            citations={drawerCitations}
-            selectedCitationId={selectedCitationId}
-            onSelectCitation={(id) => setSelectedCitationId(id)}
-          />
-        </>
+          <div className="relative z-50 w-72 max-w-[85vw] h-full shadow-lg">
+            <Sidebar
+              user={user}
+              activeConversationId={activeConversationId}
+              conversations={conversations}
+              onNewChat={handleNewChat}
+              onSelectConversation={(id) => void handleSelectConversation(id)}
+              onLogout={handleLogout}
+              onCloseMobile={() => setMobileChatsOpen(false)}
+            />
+          </div>
+        </div>
       )}
 
-      {activeView === 'documents' && (
-        <DocumentLibrary
-          data={docsData}
-          userRole={user.role}
-          loading={docsLoading}
-          uploading={docsUploading}
-          error={docsError}
-          onUpload={handleUpload}
+      <div className="flex-1 min-h-0 overflow-hidden">
+        <ChatWorkspace
+          messages={messages}
+          streaming={streaming}
+          activeStep={activeStep}
+          streamingSteps={streamingSteps}
+          streamingText={streamingText}
+          streamingCitations={streamingCitations}
+          streamingMetrics={streamingMetrics}
+          streamingErrors={streamingErrors}
+          errorState={errorState}
+          onDismissError={() => setErrorState(null)}
+          onSendMessage={handleSendMessage}
+          onStopStreaming={handleStopStreaming}
+          onSelectCitation={(id, cites) => {
+            setDrawerCitations(cites);
+            setSelectedCitationId(id);
+            if (window.innerWidth < 1024) {
+              setMobileSourcesOpen(true);
+            }
+          }}
         />
-      )}
+      </div>
 
-      {activeView === 'observability' && (
-        <ObservabilityDashboard
-          summary={obsSummary}
-          loading={obsLoading}
-          onRefresh={() => void refreshObservability(token)}
+      {/* Desktop Sources Drawer */}
+      <div className="hidden lg:block lg:h-full lg:min-h-0">
+        <SourcesDrawer
+          citations={drawerCitations}
+          selectedCitationId={selectedCitationId}
+          onSelectCitation={(id) => setSelectedCitationId(id)}
         />
+      </div>
+
+      {/* Mobile Sources Slide-Over */}
+      {mobileSourcesOpen && (
+        <div className="lg:hidden fixed inset-0 z-40 flex justify-end">
+          <button
+            type="button"
+            aria-label="Close sources backdrop"
+            className="fixed inset-0 bg-black/30"
+            onClick={() => setMobileSourcesOpen(false)}
+          />
+          <div className="relative z-50 w-80 max-w-[90vw] h-full shadow-lg">
+            <SourcesDrawer
+              citations={drawerCitations}
+              selectedCitationId={selectedCitationId}
+              onSelectCitation={(id) => setSelectedCitationId(id)}
+              onCloseMobile={() => setMobileSourcesOpen(false)}
+            />
+          </div>
+        </div>
       )}
     </div>
   );

@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS conversations (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     group_label TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    owner_uid TEXT
 );
 
 CREATE TABLE IF NOT EXISTS conversation_messages (
@@ -83,15 +84,20 @@ SAMPLE_TRACES = [
 ]
 
 
-def ensure_workspace_tables(db_path: Path) -> None:
-    """Create workspace metadata tables and seed initial sample workspace if empty."""
+def ensure_workspace_tables(db_path: Path, seed_sample: bool = False) -> None:
+    """Create workspace metadata tables and optionally seed sample workspace if empty."""
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(db_path) as conn:
         conn.executescript(WORKSPACE_SCHEMA_SQL)
-        doc_count = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
-        if doc_count == 0:
-            _seed_workspace_rows(conn, db_path)
+        # Lightweight forward migration for existing DB files without owner_uid
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(conversations)").fetchall()}
+        if "owner_uid" not in cols:
+            conn.execute("ALTER TABLE conversations ADD COLUMN owner_uid TEXT")
+        if seed_sample:
+            doc_count = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+            if doc_count == 0:
+                _seed_workspace_rows(conn, db_path)
         conn.commit()
 
 
@@ -256,7 +262,7 @@ def load_sample_workspace(db_path: Path) -> None:
 
 
 def list_documents_for_role(db_path: Path, role: Role) -> DocumentListResponse:
-    ensure_workspace_tables(db_path)
+    ensure_workspace_tables(db_path, seed_sample=False)
     with sqlite3.connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
@@ -299,7 +305,7 @@ def add_uploaded_document(
     allowed_roles: list[Role],
     size_bytes: int,
 ) -> DocumentRecord:
-    ensure_workspace_tables(db_path)
+    ensure_workspace_tables(db_path, seed_sample=False)
     doc_id = f"doc-{uuid.uuid4().hex[:8]}"
     uploaded_at = datetime.now(timezone.utc).strftime("%b %d, %Y")
     roles = allowed_roles or ["Admin", "Engineer"]
@@ -334,13 +340,24 @@ def add_uploaded_document(
     return record
 
 
-def list_conversations(db_path: Path) -> list[ConversationSummary]:
-    ensure_workspace_tables(db_path)
+def list_conversations(db_path: Path, owner_uid: str | None = None) -> list[ConversationSummary]:
+    ensure_workspace_tables(db_path, seed_sample=False)
     with sqlite3.connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT id, title, group_label, updated_at FROM conversations ORDER BY updated_at DESC"
-        ).fetchall()
+        if owner_uid:
+            rows = conn.execute(
+                """
+                SELECT id, title, group_label, updated_at
+                FROM conversations
+                WHERE owner_uid IS NULL OR owner_uid = ?
+                ORDER BY updated_at DESC
+                """,
+                (owner_uid,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, title, group_label, updated_at FROM conversations ORDER BY updated_at DESC"
+            ).fetchall()
     return [
         ConversationSummary(
             id=row["id"],
@@ -352,14 +369,25 @@ def list_conversations(db_path: Path) -> list[ConversationSummary]:
     ]
 
 
-def get_conversation(db_path: Path, conversation_id: str) -> ConversationDetail | None:
-    ensure_workspace_tables(db_path)
+def get_conversation(
+    db_path: Path, conversation_id: str, owner_uid: str | None = None
+) -> ConversationDetail | None:
+    ensure_workspace_tables(db_path, seed_sample=False)
     with sqlite3.connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
-        conv = conn.execute(
-            "SELECT id, title FROM conversations WHERE id = ?",
-            (conversation_id,),
-        ).fetchone()
+        if owner_uid:
+            conv = conn.execute(
+                """
+                SELECT id, title FROM conversations
+                WHERE id = ? AND (owner_uid IS NULL OR owner_uid = ?)
+                """,
+                (conversation_id, owner_uid),
+            ).fetchone()
+        else:
+            conv = conn.execute(
+                "SELECT id, title FROM conversations WHERE id = ?",
+                (conversation_id,),
+            ).fetchone()
         if conv is None:
             return None
         msg_rows = conn.execute(
@@ -386,6 +414,8 @@ def get_conversation(db_path: Path, conversation_id: str) -> ConversationDetail 
                 peak_badge=payload.get("peak_badge"),
                 metrics=payload.get("metrics"),
                 errors=payload.get("errors", []),
+                steps=payload.get("steps", []),
+                fallback_reason=payload.get("fallback_reason"),
             )
         )
     return ConversationDetail(id=conv["id"], title=conv["title"], messages=messages)
@@ -398,24 +428,34 @@ def ensure_conversation_and_append(
     title: str,
     user_message: ConversationMessage,
     assistant_message: ConversationMessage,
+    owner_uid: str | None = None,
 ) -> str:
-    ensure_workspace_tables(db_path)
+    ensure_workspace_tables(db_path, seed_sample=False)
     cid = conversation_id or f"conv-{uuid.uuid4().hex[:8]}"
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     with sqlite3.connect(db_path) as conn:
         exists = conn.execute(
-            "SELECT 1 FROM conversations WHERE id = ?", (cid,)
+            "SELECT owner_uid FROM conversations WHERE id = ?", (cid,)
         ).fetchone()
         if exists is None:
             conn.execute(
-                "INSERT INTO conversations (id, title, group_label, updated_at) VALUES (?, ?, ?, ?)",
-                (cid, title[:48], "Today", now_iso),
+                "INSERT INTO conversations (id, title, group_label, updated_at, owner_uid) VALUES (?, ?, ?, ?, ?)",
+                (cid, title[:48], "Today", now_iso, owner_uid),
             )
         else:
-            conn.execute(
-                "UPDATE conversations SET updated_at = ? WHERE id = ?",
-                (now_iso, cid),
-            )
+            existing_owner = exists[0]
+            if owner_uid and existing_owner and existing_owner != owner_uid:
+                # Never append a message into another user's private conversation
+                cid = f"conv-{uuid.uuid4().hex[:8]}"
+                conn.execute(
+                    "INSERT INTO conversations (id, title, group_label, updated_at, owner_uid) VALUES (?, ?, ?, ?, ?)",
+                    (cid, title[:48], "Today", now_iso, owner_uid),
+                )
+            else:
+                conn.execute(
+                    "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                    (now_iso, cid),
+                )
         for msg in (user_message, assistant_message):
             payload = {
                 "citations": [c.model_dump() for c in msg.citations],
@@ -423,6 +463,8 @@ def ensure_conversation_and_append(
                 "peak_badge": msg.peak_badge,
                 "metrics": msg.metrics.model_dump() if msg.metrics else None,
                 "errors": [e.model_dump() for e in msg.errors],
+                "steps": msg.steps,
+                "fallback_reason": msg.fallback_reason,
             }
             conn.execute(
                 """
@@ -447,7 +489,7 @@ def record_trace(
     citation_accuracy: float,
     status: str,
 ) -> str:
-    ensure_workspace_tables(db_path)
+    ensure_workspace_tables(db_path, seed_sample=False)
     trace_id = f"tr_{uuid.uuid4().hex[:8]}"
     duration_ms = routing_ms + retrieval_ms + reranking_ms + llm_ms
     created_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -478,7 +520,7 @@ def record_trace(
 
 
 def get_observability_summary(db_path: Path) -> ObservabilitySummary:
-    ensure_workspace_tables(db_path)
+    ensure_workspace_tables(db_path, seed_sample=False)
     with sqlite3.connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(

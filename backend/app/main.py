@@ -40,7 +40,11 @@ from app.schemas.chat import (
     QuotaStatusResponse,
     StructuredAnswer,
 )
-from app.schemas.telemetry import RecentErrorsResult, ServiceMetricsQueryResult
+from app.schemas.telemetry import (
+    LokiLogsResult,
+    RecentErrorsResult,
+    ServiceMetricsQueryResult,
+)
 from app.schemas.workspace import (
     ChatStreamRequest,
     ConversationDetail,
@@ -55,7 +59,8 @@ from app.schemas.workspace import (
     UserSession,
 )
 from app.security.guardrails import mask_pii
-from app.tools.telemetry_tools import fetch_recent_errors, query_service_metrics
+from app.tools.loki_tools import LokiClientError, fetch_loki_logs
+from app.tools.telemetry_tools import query_service_metrics, resolve_recent_errors
 
 
 def _sse_line(payload: dict) -> str:
@@ -74,13 +79,14 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        ensure_seeded_database(settings.sqlite_db_path)
-        ensure_workspace_tables(settings.sqlite_db_path)
-        try:
-            await asyncio.to_thread(ensure_sample_corpus_indexed, qdrant_store, False)
-        except Exception:
-            # Allow API startup even if remote Qdrant is temporarily unreachable
-            pass
+        ensure_seeded_database(settings.sqlite_db_path, seed_errors=False)
+        ensure_workspace_tables(settings.sqlite_db_path, seed_sample=False)
+        if settings.telemetry_source != "loki":
+            try:
+                await asyncio.to_thread(ensure_sample_corpus_indexed, qdrant_store, False)
+            except Exception:
+                # Allow API startup even if remote Qdrant is temporarily unreachable
+                pass
         yield
 
     app = FastAPI(
@@ -124,6 +130,18 @@ def create_app(
                 "error": "quota_exceeded",
                 "message": exc.message,
                 "retry_after_seconds": exc.retry_after_seconds,
+            },
+        )
+
+    @app.exception_handler(LokiClientError)
+    async def loki_error_handler(
+        _request: Request, exc: LokiClientError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "error": "loki_error",
+                "message": exc.message,
             },
         )
 
@@ -201,8 +219,35 @@ def create_app(
         hours: int = Query(default=24, ge=1, le=168),
         cfg: Settings = Depends(_get_settings),
     ) -> RecentErrorsResult:
-        return fetch_recent_errors(
-            service=service, limit=limit, hours=hours, db_path=cfg.sqlite_db_path
+        return await asyncio.to_thread(
+            resolve_recent_errors,
+            service=service,
+            limit=limit,
+            hours=hours,
+            settings=cfg,
+        )
+
+    @app.get(
+        "/api/v1/telemetry/logs",
+        response_model=LokiLogsResult,
+        tags=["telemetry"],
+    )
+    async def get_logs(
+        service: str | None = Query(default=None),
+        level: str | None = Query(default=None),
+        search: str | None = Query(default=None),
+        limit: int = Query(default=20, ge=1, le=100),
+        hours: int = Query(default=24, ge=1, le=168),
+        cfg: Settings = Depends(_get_settings),
+    ) -> LokiLogsResult:
+        return await asyncio.to_thread(
+            fetch_loki_logs,
+            service=service,
+            level=level,
+            search=search,
+            limit=limit,
+            hours=hours,
+            settings=cfg,
         )
 
     @app.get("/api/v1/documents", response_model=DocumentListResponse, tags=["documents"])
@@ -274,7 +319,11 @@ def create_app(
         _user: UserSession = Depends(resolve_current_user),
         cfg: Settings = Depends(_get_settings),
     ) -> dict:
-        ensure_seeded_database(cfg.sqlite_db_path, force_reseed=True)
+        ensure_seeded_database(
+            cfg.sqlite_db_path,
+            force_reseed=True,
+            seed_errors=(cfg.telemetry_source != "loki"),
+        )
         load_sample_workspace(cfg.sqlite_db_path)
         indexed_chunks = await asyncio.to_thread(
             ensure_sample_corpus_indexed, qdrant_store, True
@@ -291,10 +340,10 @@ def create_app(
         tags=["conversations"],
     )
     async def get_conversations(
-        _user: UserSession = Depends(resolve_current_user),
+        user: UserSession = Depends(resolve_current_user),
         cfg: Settings = Depends(_get_settings),
     ) -> list[ConversationSummary]:
-        return list_conversations(cfg.sqlite_db_path)
+        return list_conversations(cfg.sqlite_db_path, owner_uid=user.uid)
 
     @app.get(
         "/api/v1/conversations/{conversation_id}",
@@ -303,10 +352,10 @@ def create_app(
     )
     async def get_conversation_detail(
         conversation_id: str,
-        _user: UserSession = Depends(resolve_current_user),
+        user: UserSession = Depends(resolve_current_user),
         cfg: Settings = Depends(_get_settings),
     ) -> ConversationDetail:
-        detail = get_conversation(cfg.sqlite_db_path, conversation_id)
+        detail = get_conversation(cfg.sqlite_db_path, conversation_id, owner_uid=user.uid)
         if detail is None:
             raise HTTPException(status_code=404, detail="Conversation not found.")
         return detail
@@ -369,6 +418,8 @@ def create_app(
                 "user_role": user.role,
                 "service": req.service,
                 "hours": req.hours,
+                "user_timezone": req.user_timezone,
+                "tz_offset_minutes": req.tz_offset_minutes,
             }
         )
         structured = StructuredAnswer(
@@ -393,8 +444,12 @@ def create_app(
         async def event_generator() -> AsyncIterator[str]:
             t_start = time.perf_counter()
             queue: asyncio.Queue[dict | None] = asyncio.Queue()
+            emitted_steps: list[str] = []
 
             async def _on_step(step: str) -> None:
+                if step in emitted_steps:
+                    return
+                emitted_steps.append(step)
                 await queue.put({"type": "status", "step": step})
 
             use_live_llm = llm_client_override is not None or _has_live_gemini_key(cfg)
@@ -414,6 +469,8 @@ def create_app(
                             "user_role": user.role,
                             "service": req.service,
                             "hours": req.hours,
+                            "user_timezone": req.user_timezone,
+                            "tz_offset_minutes": req.tz_offset_minutes,
                         }
                     )
                 finally:
@@ -461,11 +518,14 @@ def create_app(
                 now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 peak_badge = None
                 if metrics is not None:
-                    peak_badge = (
-                        f"Spike: {metrics.peak_p95_ms:.0f} ms"
-                        if metrics.peak_p95_ms > 200
-                        else f"503 Rate: {metrics.peak_503_rate_pct:.1f}%"
-                    )
+                    if metrics.citation.doc_id == "grafana-loki-volume":
+                        peak_badge = f"Peak: {metrics.peak_p95_ms:.0f} logs/min"
+                    else:
+                        peak_badge = (
+                            f"Spike: {metrics.peak_p95_ms:.0f} ms"
+                            if metrics.peak_p95_ms > 200
+                            else f"503 Rate: {metrics.peak_503_rate_pct:.1f}%"
+                        )
 
                 user_msg = ConversationMessage(
                     id=f"msg-{uuid.uuid4().hex[:8]}",
@@ -483,6 +543,8 @@ def create_app(
                     peak_badge=peak_badge,
                     metrics=metrics,
                     errors=errors.errors if errors else [],
+                    steps=emitted_steps,
+                    fallback_reason=final_state.get("fallback_reason"),
                 )
                 conv_id = ensure_conversation_and_append(
                     cfg.sqlite_db_path,
@@ -490,6 +552,7 @@ def create_app(
                     title=mask_pii(req.query),
                     user_message=user_msg,
                     assistant_message=assistant_msg,
+                    owner_uid=user.uid,
                 )
                 await asyncio.to_thread(
                     firestore_mirror.save_message, conv_id, mask_pii(req.query), user_msg
@@ -524,6 +587,9 @@ def create_app(
                         "trace_id": trace_id,
                         "peak_badge": peak_badge or "",
                         "total_ms": int((time.perf_counter() - t_start) * 1000),
+                        "used_tools": used_tools,
+                        "steps": emitted_steps,
+                        "fallback_reason": final_state.get("fallback_reason"),
                     }
                 )
             except QuotaExceededError as exc:

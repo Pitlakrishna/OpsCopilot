@@ -1,6 +1,10 @@
 import base64
+import hashlib
+import hmac
 import json
+import os
 from pathlib import Path
+import secrets
 from typing import Any
 from fastapi import Depends, Header, HTTPException
 
@@ -10,6 +14,12 @@ from app.schemas.workspace import Role, UserSession
 
 VALID_ROLES: set[str] = {"Admin", "Engineer", "Viewer"}
 _FIREBASE_APP: Any | None = None
+_DEMO_SIGNING_SECRET = (os.getenv("DEMO_AUTH_SECRET") or "").encode("utf-8") or secrets.token_bytes(32)
+
+
+def _sign_demo_payload(b64_payload: str) -> str:
+    digest = hmac.new(_DEMO_SIGNING_SECRET, b64_payload.encode("ascii"), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
 def _get_firebase_app(settings: Settings):
@@ -78,12 +88,13 @@ def verify_firebase_id_token(token: str, settings: Settings) -> UserSession:
 
 
 def issue_demo_token(email: str, role: Role, name: str | None = None) -> tuple[str, UserSession]:
-    """Create a deterministic demo token when ALLOW_DEMO_AUTH=true."""
+    """Create a deterministic HMAC-signed demo token when ALLOW_DEMO_AUTH=true."""
     display_name = name or email.split("@")[0].replace(".", " ").title()
     parts = [p for p in display_name.split() if p]
     initials = "".join(p[0].upper() for p in parts[:2]) or "OC"
+    email_hash = hashlib.sha256(email.strip().lower().encode("utf-8")).hexdigest()[:8]
     user = UserSession(
-        uid=f"demo-{role.lower()}-{abs(hash(email)) % 10000}",
+        uid=f"demo-{role.lower()}-{email_hash}",
         name=display_name,
         email=email,
         initials=initials,
@@ -91,7 +102,8 @@ def issue_demo_token(email: str, role: Role, name: str | None = None) -> tuple[s
         auth_mode="demo",
     )
     payload = base64.urlsafe_b64encode(user.model_dump_json().encode("utf-8")).decode("ascii")
-    return f"demo.{payload}.local", user
+    sig = _sign_demo_payload(payload)
+    return f"demo.{payload}.{sig}", user
 
 
 def resolve_current_user(
@@ -119,7 +131,10 @@ def resolve_current_user(
         if not settings.allow_demo_auth:
             raise HTTPException(status_code=401, detail="Demo auth is disabled in this environment")
         try:
-            _, b64_payload, _ = token.split(".", 2)
+            _, b64_payload, provided_sig = token.split(".", 2)
+            expected_sig = _sign_demo_payload(b64_payload)
+            if not hmac.compare_digest(provided_sig, expected_sig):
+                raise ValueError("Invalid demo token signature")
             raw = base64.urlsafe_b64decode(b64_payload.encode("ascii")).decode("utf-8")
             data = json.loads(raw)
             role = data.get("role", "Engineer")

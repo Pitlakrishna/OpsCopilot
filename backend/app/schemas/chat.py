@@ -39,6 +39,9 @@ class IntentClassification(BaseModel):
     intent: Literal["rag", "metrics_tool", "hybrid", "reject"]
     reason: str
     target_service: str | None = None
+    log_level: Literal["info", "warning", "error", "critical", "debug"] | None = None
+    log_limit: int | None = Field(default=None, ge=1, le=100)
+    wants_chart: bool = False
 
 
 class ChatQueryRequest(BaseModel):
@@ -47,6 +50,13 @@ class ChatQueryRequest(BaseModel):
     query: str = Field(min_length=1, max_length=2000)
     service: str | None = Field(default=None, description="Optional service filter")
     hours: int = Field(default=24, ge=1, le=168)
+    user_timezone: str | None = Field(default=None, description="Optional IANA timezone (e.g. Asia/Kolkata)")
+    tz_offset_minutes: int | None = Field(
+        default=None,
+        ge=-840,
+        le=840,
+        description="Optional JS getTimezoneOffset() value (UTC - local, in minutes)",
+    )
 
 
 class ChatQueryResponse(BaseModel):

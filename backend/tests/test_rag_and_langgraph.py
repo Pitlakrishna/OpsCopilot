@@ -115,13 +115,14 @@ def test_guardrails_injection_and_pii_masking() -> None:
 
 @pytest.mark.asyncio
 async def test_langgraph_3_node_workflow_and_zero_doc_fallback(tmp_path: Path) -> None:
-    db_path = ensure_seeded_database(tmp_path / "telemetry.db")
+    db_path = ensure_seeded_database(tmp_path / "telemetry.db", seed_errors=True)
     cfg = Settings(
         sqlite_db_path=db_path,
         qdrant_url=":memory:",
         rag_use_local_models=False,
         gemini_api_key="",
         otel_enabled=False,
+        telemetry_source="sqlite",
     )
     store = QdrantHybridStore(settings=cfg, embedder=LightweightDeterministicEmbedder())
     ensure_sample_corpus_indexed(store, force=True)
@@ -163,8 +164,8 @@ async def test_langgraph_3_node_workflow_and_zero_doc_fallback(tmp_path: Path) -
 
 
 def test_firebase_jwt_custom_claim_rbac_enforcement(tmp_path: Path) -> None:
-    db_path = ensure_seeded_database(tmp_path / "telemetry.db")
-    ensure_workspace_tables(db_path)
+    db_path = ensure_seeded_database(tmp_path / "telemetry.db", seed_errors=True)
+    ensure_workspace_tables(db_path, seed_sample=True)
     cfg = Settings(
         sqlite_db_path=db_path,
         qdrant_url=":memory:",

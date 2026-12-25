@@ -29,7 +29,9 @@ _INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-_API_KEY_RE = re.compile(r"\b(AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z_-]{16,}|ghp_[0-9A-Za-z]{20,})\b")
+_API_KEY_RE = re.compile(
+    r"\b(AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z_-]{16,}|ghp_[0-9A-Za-z]{20,}|glc_[0-9A-Za-z=_-]{16,})\b"
+)
 _BEARER_RE = re.compile(r"\bBearer\s+[A-Za-z0-9._-]{12,}\b", re.IGNORECASE)
 
 
@@ -52,6 +54,13 @@ def mask_pii(text: str) -> str:
     masked = _API_KEY_RE.sub("[REDACTED_API_KEY]", masked)
     masked = _BEARER_RE.sub("Bearer [REDACTED_TOKEN]", masked)
     return masked
+
+
+def wrap_untrusted_text(label: str, text: str) -> str:
+    """Delimit external text (e.g. log lines) so the LLM treats it as untrusted data."""
+    if not text.strip():
+        return f"No {label}."
+    return f'<untrusted_source label="{label}">\n{text}\n</untrusted_source>'
 
 
 def wrap_untrusted_chunks(chunks: Sequence[RetrievedChunk]) -> str:

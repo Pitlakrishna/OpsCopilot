@@ -34,7 +34,7 @@ def test_query_service_metrics_returns_checkout_spike(tmp_path: Path) -> None:
 
 
 def test_fetch_recent_errors_returns_top_5(tmp_path: Path) -> None:
-    db_path = ensure_seeded_database(tmp_path / "telemetry.db")
+    db_path = ensure_seeded_database(tmp_path / "telemetry.db", seed_errors=True)
     result = fetch_recent_errors(limit=5, hours=24, db_path=db_path)
 
     assert result.total_returned == 5
@@ -44,7 +44,7 @@ def test_fetch_recent_errors_returns_top_5(tmp_path: Path) -> None:
 
 
 def test_health_and_telemetry_endpoints(tmp_path: Path) -> None:
-    db_path = ensure_seeded_database(tmp_path / "telemetry.db")
+    db_path = ensure_seeded_database(tmp_path / "telemetry.db", seed_errors=True)
     cfg = Settings(
         sqlite_db_path=db_path,
         gemini_model="gemini-3.7-flash-test",
@@ -52,6 +52,7 @@ def test_health_and_telemetry_endpoints(tmp_path: Path) -> None:
         qdrant_url=":memory:",
         rag_use_local_models=False,
         otel_enabled=False,
+        telemetry_source="sqlite",
     )
     app = create_app(settings_override=cfg)
     client = TestClient(app)

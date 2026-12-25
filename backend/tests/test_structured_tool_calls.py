@@ -97,7 +97,7 @@ async def test_stream_with_tools_executes_sqlite_tool(tmp_path: Path) -> None:
 
 
 def test_chat_route_and_structured_query_endpoints(tmp_path: Path) -> None:
-    db_path = ensure_seeded_database(tmp_path / "telemetry.db")
+    db_path = ensure_seeded_database(tmp_path / "telemetry.db", seed_errors=True)
     cfg = Settings(
         sqlite_db_path=db_path,
         gemini_api_key="test-key",
@@ -106,6 +106,7 @@ def test_chat_route_and_structured_query_endpoints(tmp_path: Path) -> None:
         qdrant_url=":memory:",
         rag_use_local_models=False,
         otel_enabled=False,
+        telemetry_source="sqlite",
     )
     fake_sdk = _FakeToolGenAIClient(db_path)
     llm_client = GeminiClient(settings=cfg, genai_client=fake_sdk)

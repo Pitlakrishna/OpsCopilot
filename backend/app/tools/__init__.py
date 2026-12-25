@@ -1,1 +1,1 @@
-"""Typed read-only Python tools over the seeded SQLite telemetry database."""
+"""Typed read-only telemetry tools over SQLite and Grafana Cloud Loki."""
