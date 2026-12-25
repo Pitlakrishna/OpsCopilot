@@ -2,7 +2,11 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.schemas.chat import Citation
-from app.schemas.telemetry import ServiceErrorRecord, ServiceMetricsQueryResult
+from app.schemas.telemetry import (
+    LokiLogEntry,
+    ServiceErrorRecord,
+    ServiceMetricsQueryResult,
+)
 
 
 Role = Literal["Admin", "Engineer", "Viewer"]
@@ -70,6 +74,7 @@ class ConversationMessage(BaseModel):
     peak_badge: str | None = None
     metrics: ServiceMetricsQueryResult | None = None
     errors: list[ServiceErrorRecord] = Field(default_factory=list)
+    logs: list[LokiLogEntry] = Field(default_factory=list)
     steps: list[Literal["routing", "retrieving", "verifying"]] = Field(default_factory=list)
     fallback_reason: str | None = None
 

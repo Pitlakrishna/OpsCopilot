@@ -98,3 +98,16 @@ def test_conversations_observability_and_sse_stream(tmp_path: Path) -> None:
     assert '"type": "telemetry"' in body
     assert '"type": "citations"' in body
     assert '"type": "done"' in body
+
+    # Delete the newly created conversation and confirm it returns 404 afterward
+    updated_convs = client.get("/api/v1/conversations", headers=headers).json()
+    target_id = updated_convs[0]["id"]
+    del_resp = client.delete(f"/api/v1/conversations/{target_id}", headers=headers)
+    assert del_resp.status_code == 200
+    assert del_resp.json() == {"status": "deleted", "id": target_id}
+
+    after_convs = client.get("/api/v1/conversations", headers=headers).json()
+    assert all(c["id"] != target_id for c in after_convs)
+
+    missing_resp = client.delete(f"/api/v1/conversations/{target_id}", headers=headers)
+    assert missing_resp.status_code == 404

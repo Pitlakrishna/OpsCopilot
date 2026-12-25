@@ -1,12 +1,10 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react';
 import type {
   AgentStep,
-  Citation,
   ConversationMessage,
+  LokiLogEntry,
   ServiceErrorRecord,
-  ServiceMetricsQueryResult,
 } from '../types/api';
-import { LatencySeriesChart } from './charts/LatencySeriesChart';
 
 export interface ChatErrorState {
   kind: 'quota' | 'error';
@@ -19,14 +17,12 @@ interface ChatWorkspaceProps {
   activeStep: AgentStep | null;
   streamingSteps: AgentStep[];
   streamingText: string;
-  streamingCitations: Citation[];
-  streamingMetrics: ServiceMetricsQueryResult | null;
   streamingErrors: ServiceErrorRecord[];
+  streamingLogs: LokiLogEntry[];
   errorState: ChatErrorState | null;
   onDismissError: () => void;
   onSendMessage: (query: string) => Promise<void>;
   onStopStreaming: () => void;
-  onSelectCitation: (citationId: number, citations: Citation[]) => void;
 }
 
 const SUGGESTED_QUESTIONS = [
@@ -64,31 +60,12 @@ function formatTimestampShort(ts: string): string {
   return ts;
 }
 
-function renderInlineFormatting(
-  text: string,
-  citations: Citation[],
-  onSelectCitation: (id: number, citations: Citation[]) => void,
-  keyPrefix: string
-) {
-  // Tokenize safely into citations [n], inline code `...`, and bold **...** without innerHTML
-  const tokens = text.split(/(\[\d+\]|`[^`]+`|\*\*[^*]+\*\*)/g);
+function renderInlineFormatting(text: string, keyPrefix: string) {
+  // Strip inline [n] citation markers and tokenize `code` and **bold** safely without innerHTML
+  const cleaned = text.replace(/\s*\[\d+\]/g, '');
+  const tokens = cleaned.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
   return tokens.map((tok, idx) => {
     const key = `${keyPrefix}-${idx}`;
-    const citeMatch = /^\[(\d+)\]$/.exec(tok);
-    if (citeMatch) {
-      const id = Number(citeMatch[1]);
-      return (
-        <button
-          key={key}
-          type="button"
-          onClick={() => onSelectCitation(id, citations)}
-          aria-label={`Inspect citation ${id}`}
-          className="inline-flex items-center px-gutter-xs py-0.5 mx-0.5 rounded-sm bg-light-surface-container-low text-light-primary border border-light-outline-variant hover:border-light-primary font-mono text-mono-sm transition-colors duration-state-change"
-        >
-          [{id}]
-        </button>
-      );
-    }
     if (tok.startsWith('`') && tok.endsWith('`') && tok.length >= 2) {
       return (
         <code
@@ -110,11 +87,7 @@ function renderInlineFormatting(
   });
 }
 
-function renderMessageContent(
-  text: string,
-  citations: Citation[],
-  onSelectCitation: (id: number, citations: Citation[]) => void
-) {
+function renderMessageContent(text: string) {
   const blocks = text.split(/\n{2,}/).filter((b) => b.trim().length > 0);
   return blocks.map((block, bIdx) => {
     const lines = block.split('\n');
@@ -124,12 +97,7 @@ function renderMessageContent(
         <ul key={`b-${bIdx}`} className="list-disc pl-5 flex flex-col gap-1">
           {lines.map((line, lIdx) => (
             <li key={`li-${bIdx}-${lIdx}`} className="text-pretty break-words [overflow-wrap:anywhere]">
-              {renderInlineFormatting(
-                line.replace(/^\s*[-*]\s+/, ''),
-                citations,
-                onSelectCitation,
-                `ul-${bIdx}-${lIdx}`
-              )}
+              {renderInlineFormatting(line.replace(/^\s*[-*]\s+/, ''), `ul-${bIdx}-${lIdx}`)}
             </li>
           ))}
         </ul>
@@ -140,7 +108,7 @@ function renderMessageContent(
         {lines.map((line, lIdx) => (
           <Fragment key={`ln-${bIdx}-${lIdx}`}>
             {lIdx > 0 && <br />}
-            {renderInlineFormatting(line, citations, onSelectCitation, `p-${bIdx}-${lIdx}`)}
+            {renderInlineFormatting(line, `p-${bIdx}-${lIdx}`)}
           </Fragment>
         ))}
       </p>
@@ -216,81 +184,102 @@ function AgentProgressPills({
   );
 }
 
-function TelemetrySection({
-  metrics,
-  errors,
-  citationsCount,
-}: {
-  metrics?: ServiceMetricsQueryResult | null;
-  errors?: ServiceErrorRecord[];
-  citationsCount: number;
-}) {
-  if (!metrics && (!errors || errors.length === 0)) return null;
+function levelBadgeClass(level: string): string {
+  const lvl = (level || 'info').toLowerCase();
+  if (lvl === 'critical' || lvl === 'error') {
+    return 'bg-red-50 text-light-error border-red-200';
+  }
+  if (lvl === 'warning' || lvl === 'warn') {
+    return 'bg-warning-container text-on-warning-container border-warning';
+  }
+  if (lvl === 'debug') {
+    return 'bg-light-surface-container-high text-light-on-surface-variant border-light-outline-variant';
+  }
+  return 'bg-light-surface-container-low text-light-primary border-light-outline-variant';
+}
 
-  const latestPoint = metrics?.points[metrics.points.length - 1];
-  const peakPool =
-    metrics && metrics.points.length > 0
-      ? metrics.points.reduce(
-          (max, p) => (p.db_pool_active > max.db_pool_active ? p : max),
-          metrics.points[0]
-        )
-      : null;
+function TelemetrySection({
+  errors,
+  logs,
+}: {
+  errors?: ServiceErrorRecord[];
+  logs?: LokiLogEntry[];
+}) {
+  const hasLogs = Boolean(logs && logs.length > 0);
+  const hasErrors = Boolean(errors && errors.length > 0);
+  if (!hasErrors && !hasLogs) return null;
 
   return (
-    <div className="flex flex-col gap-gutter-md">
-      {metrics && (
-        <div className="rounded-md bg-light-surface-container-low border border-light-outline-variant p-gutter-md grid grid-cols-1 sm:grid-cols-3 gap-gutter-md">
-          <div className="flex flex-col gap-gutter-xs">
-            <span className="font-label text-label-sm text-light-on-surface-variant">
-              {metrics.citation.doc_id === 'grafana-loki-volume' ? 'Error Rate' : 'Peak 503 Rate'}
-            </span>
-            <span className="font-mono text-title-md text-warning tabular-nums">
-              {metrics.peak_503_rate_pct.toFixed(1)}%
-            </span>
-          </div>
-          <div className="flex flex-col gap-gutter-xs">
-            <span className="font-label text-label-sm text-light-on-surface-variant">
-              {metrics.citation.doc_id === 'grafana-loki-volume' ? 'Peak Volume' : 'DB Pool Usage'}
-            </span>
-            <span className="font-mono text-title-md text-light-on-surface tabular-nums">
-              {metrics.citation.doc_id === 'grafana-loki-volume'
-                ? `${Math.round(metrics.peak_p95_ms)} logs/min`
-                : peakPool || latestPoint
-                  ? `${peakPool?.db_pool_active ?? latestPoint?.db_pool_active ?? 0} / ${peakPool?.db_pool_max ?? latestPoint?.db_pool_max ?? 0}`
-                  : 'N/A'}
-            </span>
-          </div>
-          <div className="flex flex-col gap-gutter-xs">
-            <span className="font-label text-label-sm text-light-on-surface-variant">
-              Grounding
-            </span>
-            <span
-              className={`font-mono text-title-md tabular-nums ${
-                citationsCount > 0 ? 'text-success' : 'text-light-on-surface-variant'
-              }`}
-            >
-              {citationsCount > 0 ? `${citationsCount} / ${citationsCount} Verified` : '0 Cited'}
-            </span>
-          </div>
-        </div>
-      )}
+    <section
+      aria-label="Logs and errors"
+      className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-md flex flex-col gap-gutter-md"
+    >
+      {hasLogs && logs && (
+            <div className="flex flex-col gap-gutter-sm">
+              <div className="flex items-center justify-between gap-gutter-sm flex-wrap">
+                <h3 className="font-title text-title-md text-light-on-surface">
+                  Live Loki logs ({logs.length})
+                </h3>
+                <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                  {logs[0].service} · Latest first
+                </span>
+              </div>
 
-      {((metrics && metrics.points.length > 0) || (errors && errors.length > 0)) && (
-        <section
-          aria-label="Service analytics"
-          className="rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-md flex flex-col gap-gutter-md"
-        >
-          {metrics && metrics.points.length > 0 && (
-            <LatencySeriesChart
-              points={metrics.points}
-              baselineMs={metrics.baseline_p95_ms}
-              peakMs={metrics.peak_p95_ms}
-              peakTimestamp={metrics.peak_timestamp}
-              isLogVolume={metrics.citation.doc_id === 'grafana-loki-volume'}
-            />
+              <div className="rounded bg-light-surface-container-low border border-light-outline-variant overflow-x-auto max-h-96 overflow-y-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead className="sticky top-0 z-10">
+                    <tr className="border-b border-light-outline-variant bg-light-surface-container-high">
+                      <th scope="col" className="px-gutter-sm py-gutter-sm font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                        Time
+                      </th>
+                      <th scope="col" className="px-gutter-sm py-gutter-sm font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                        Level
+                      </th>
+                      <th scope="col" className="px-gutter-sm py-gutter-sm font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                        Service
+                      </th>
+                      <th scope="col" className="px-gutter-sm py-gutter-sm font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                        Status
+                      </th>
+                      <th scope="col" className="px-gutter-sm py-gutter-sm font-label text-label-sm text-light-on-surface-variant">
+                        Message
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-light-outline-variant bg-light-surface-container-lowest">
+                    {logs.map((entry, idx) => (
+                      <tr
+                        key={`${entry.timestamp}-${idx}`}
+                        className="hover:bg-light-surface-container-low transition-colors duration-state-change"
+                      >
+                        <td className="px-gutter-sm py-gutter-sm font-mono text-mono-sm text-light-on-surface-variant tabular-nums whitespace-nowrap">
+                          {formatTimestampShort(entry.timestamp)}
+                        </td>
+                        <td className="px-gutter-sm py-gutter-sm whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-gutter-xs py-0.5 rounded border font-mono text-mono-sm uppercase ${levelBadgeClass(entry.level)}`}
+                          >
+                            {entry.level}
+                          </span>
+                        </td>
+                        <td className="px-gutter-sm py-gutter-sm font-mono text-mono-sm text-light-secondary whitespace-nowrap">
+                          {entry.service}
+                        </td>
+                        <td className="px-gutter-sm py-gutter-sm font-mono text-mono-sm text-light-on-surface-variant tabular-nums whitespace-nowrap">
+                          {entry.status_code ?? '—'}
+                        </td>
+                        <td className="px-gutter-sm py-gutter-sm font-body text-body-sm text-light-on-surface break-words [overflow-wrap:anywhere]">
+                          {entry.message}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           )}
 
-          {errors && errors.length > 0 && (
+          {hasErrors && errors && (
             <div className="flex flex-col gap-gutter-sm">
               <div className="flex items-center justify-between gap-gutter-sm">
                 <h3 className="font-title text-title-md text-light-on-surface">
@@ -346,8 +335,6 @@ function TelemetrySection({
             </div>
           )}
         </section>
-      )}
-    </div>
   );
 }
 
@@ -357,14 +344,12 @@ export function ChatWorkspace({
   activeStep,
   streamingSteps,
   streamingText,
-  streamingCitations,
-  streamingMetrics,
   streamingErrors,
+  streamingLogs,
   errorState,
   onDismissError,
   onSendMessage,
   onStopStreaming,
-  onSelectCitation,
 }: ChatWorkspaceProps) {
   const [input, setInput] = useState('');
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -386,7 +371,7 @@ export function ChatWorkspace({
   return (
     <main className="bg-light-surface flex flex-col h-full min-h-0 overflow-hidden">
       <div className="flex-1 min-h-0 overflow-y-auto scrollbar-none px-gutter-lg pt-gutter-lg pb-gutter-md">
-        <div className="flex flex-col gap-gutter-lg max-w-2xl w-full mx-auto min-h-full">
+        <div className="flex flex-col gap-gutter-lg max-w-4xl w-full mx-auto min-h-full">
           {/* Error / Quota Banner */}
           {errorState && (
             <div
@@ -510,14 +495,13 @@ export function ChatWorkspace({
                   </header>
 
                   <div className="flex flex-col gap-gutter-md text-body-md text-light-on-surface min-w-0">
-                    {renderMessageContent(msg.content, msg.citations, onSelectCitation)}
+                    {renderMessageContent(msg.content)}
                   </div>
                 </article>
 
                 <TelemetrySection
-                  metrics={msg.metrics}
                   errors={msg.errors}
-                  citationsCount={msg.citations.length}
+                  logs={msg.logs}
                 />
               </div>
             )
@@ -549,7 +533,7 @@ export function ChatWorkspace({
                 </header>
                 <div className="flex flex-col gap-gutter-md text-body-md text-light-on-surface min-w-0">
                   {streamingText ? (
-                    renderMessageContent(streamingText, streamingCitations, onSelectCitation)
+                    renderMessageContent(streamingText)
                   ) : (
                     <p className="text-light-on-surface-variant">
                       Running multi-agent verification pipeline...
@@ -559,9 +543,8 @@ export function ChatWorkspace({
               </article>
 
               <TelemetrySection
-                metrics={streamingMetrics}
                 errors={streamingErrors}
-                citationsCount={streamingCitations.length}
+                logs={streamingLogs}
               />
             </div>
           )}
@@ -573,7 +556,7 @@ export function ChatWorkspace({
       <div className="shrink-0 px-gutter-lg pb-gutter-lg pt-gutter-sm bg-light-surface">
         <form
           onSubmit={(e) => void handleSubmit(e)}
-          className="max-w-2xl w-full mx-auto rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-sm flex items-center gap-gutter-sm"
+          className="max-w-4xl w-full mx-auto rounded-md bg-light-surface-container-lowest border border-light-outline-variant p-gutter-sm flex items-center gap-gutter-sm"
         >
           <input
             id="chat-input"

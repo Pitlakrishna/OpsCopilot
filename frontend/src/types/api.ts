@@ -22,47 +22,6 @@ export interface LoginResponse {
   user: UserSession;
 }
 
-export interface Citation {
-  citation_id: number;
-  chunk_id: string;
-  doc_id: string;
-  filename: string;
-  page: string;
-  score: number;
-  snippet: string;
-}
-
-export interface ServiceMetricPoint {
-  timestamp: string;
-  service: string;
-  p95_latency_ms: number;
-  error_rate_pct: number;
-  http_503_count: number;
-  db_pool_active: number;
-  db_pool_max: number;
-  requests_per_min: number;
-}
-
-export interface CitationMetadata {
-  chunk_id: string;
-  doc_id: string;
-  filename: string;
-  page: string;
-  score: number;
-  snippet: string;
-}
-
-export interface ServiceMetricsQueryResult {
-  service: string;
-  hours: number;
-  baseline_p95_ms: number;
-  peak_p95_ms: number;
-  peak_timestamp: string;
-  peak_503_rate_pct: number;
-  points: ServiceMetricPoint[];
-  citation: CitationMetadata;
-}
-
 export interface ServiceErrorRecord {
   id: number;
   timestamp: string;
@@ -73,16 +32,25 @@ export interface ServiceErrorRecord {
   severity: string;
 }
 
+export interface LokiLogEntry {
+  timestamp: string;
+  service: string;
+  level: string;
+  message: string;
+  status_code?: number | null;
+  error_code?: string | null;
+  labels?: Record<string, string>;
+}
+
 export interface ConversationMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   created_at: string;
-  citations: Citation[];
   used_tools: string[];
   peak_badge?: string | null;
-  metrics?: ServiceMetricsQueryResult | null;
   errors: ServiceErrorRecord[];
+  logs?: LokiLogEntry[];
   steps?: AgentStep[];
   fallback_reason?: string | null;
 }
@@ -103,9 +71,9 @@ export type AgentStep = 'routing' | 'retrieving' | 'verifying';
 
 export type ChatStreamEvent =
   | { type: 'status'; step: AgentStep }
-  | { type: 'telemetry'; metrics: ServiceMetricsQueryResult | null; errors: ServiceErrorRecord[] }
+  | { type: 'telemetry'; errors: ServiceErrorRecord[]; logs?: LokiLogEntry[] }
   | { type: 'token'; text: string }
-  | { type: 'citations'; citations: Citation[] }
+  | { type: 'citations' }
   | {
       type: 'done';
       conversation_id: string;

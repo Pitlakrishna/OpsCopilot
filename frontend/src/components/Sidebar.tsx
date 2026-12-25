@@ -6,6 +6,8 @@ interface SidebarProps {
   conversations: ConversationSummary[];
   onNewChat: () => void;
   onSelectConversation: (id: string) => void;
+  onDeleteConversation: (id: string) => void;
+  deletingConversationId?: string | null;
   onLogout: () => void;
   onCloseMobile?: () => void;
 }
@@ -16,6 +18,8 @@ export function Sidebar({
   conversations,
   onNewChat,
   onSelectConversation,
+  onDeleteConversation,
+  deletingConversationId,
   onLogout,
   onCloseMobile,
 }: SidebarProps) {
@@ -68,27 +72,46 @@ export function Sidebar({
             </h2>
             {conversations.map((conv) => {
               const isActive = activeConversationId === conv.id;
+              const isDeleting = deletingConversationId === conv.id;
               return (
-                <button
+                <div
                   key={conv.id}
-                  type="button"
-                  onClick={() => onSelectConversation(conv.id)}
-                  className={`w-full text-left px-gutter-sm py-gutter-sm rounded-md flex items-center gap-gutter-sm transition-colors duration-state-change ${
-                    isActive
-                      ? 'bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface'
-                      : 'hover:bg-light-surface-container text-light-on-surface-variant hover:text-light-on-surface'
-                  }`}
-                >
-                  <span
-                    className={`material-symbols-outlined text-title-md shrink-0 select-none ${
-                      isActive ? 'text-light-primary' : ''
+                  className={`group w-full rounded-md flex items-center gap-gutter-xs pr-gutter-xs transition-colors duration-state-change ${isActive
+                    ? 'bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface'
+                    : 'hover:bg-light-surface-container text-light-on-surface-variant hover:text-light-on-surface'
                     }`}
-                    aria-hidden="true"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectConversation(conv.id)}
+                    className="flex-1 min-w-0 text-left px-gutter-sm py-gutter-sm flex items-center gap-gutter-sm"
                   >
-                    {isActive ? 'chat_bubble' : 'chat_bubble_outline'}
-                  </span>
-                  <span className="font-body text-body-sm truncate">{conv.title}</span>
-                </button>
+                    <span
+                      className={`material-symbols-outlined text-title-md shrink-0 select-none ${isActive ? 'text-light-primary' : ''
+                        }`}
+                      aria-hidden="true"
+                    >
+                      {isActive ? 'chat_bubble' : 'chat_bubble_outline'}
+                    </span>
+                    <span className="font-body text-body-sm truncate">{conv.title}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isDeleting}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteConversation(conv.id);
+                    }}
+                    aria-label={`Delete chat ${conv.title}`}
+                    title="Delete chat"
+                    className={`p-1 rounded shrink-0 text-light-on-surface-variant hover:text-light-error hover:bg-red-50 transition-opacity duration-state-change disabled:opacity-40 ${isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                      }`}
+                  >
+                    <span className="material-symbols-outlined text-body-md select-none" aria-hidden="true">
+                      delete
+                    </span>
+                  </button>
+                </div>
               );
             })}
           </nav>

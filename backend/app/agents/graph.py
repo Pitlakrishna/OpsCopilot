@@ -1055,11 +1055,12 @@ def build_copilot_graph(
             window_label = state.get("time_window_label")
 
             if use_live_llm and llm is not None:
+                is_search_lookup = bool(state.get("log_search"))
                 raw_log_lines = (
                     "\n".join(
                         f"{_format_local_and_utc(e.timestamp, user_tz, tz_label)} [{e.level}] {e.service}"
                         f"{f' ({e.status_code})' if e.status_code else ''}: {e.message}"
-                        + (f" | fields={json.dumps(e.raw_fields)}" if e.raw_fields else "")
+                        + (f" | fields={json.dumps(e.raw_fields)}" if (is_search_lookup and e.raw_fields) else "")
                         for e in loki_logs.logs
                     )
                     if loki_logs and loki_logs.logs
@@ -1068,7 +1069,11 @@ def build_copilot_graph(
                 loki_entries_payload = (
                     [
                         {
-                            **e.model_dump(),
+                            **(
+                                e.model_dump()
+                                if is_search_lookup
+                                else e.model_dump(exclude={"raw_fields", "labels"})
+                            ),
                             "timestamp_local": (
                                 datetime.fromisoformat(e.timestamp.replace("Z", "+00:00"))
                                 .astimezone(user_tz)
@@ -1125,6 +1130,17 @@ def build_copilot_graph(
                     if window_label
                     else ""
                 )
+                log_format_instruction = (
+                    "When loki_search_filter is set, explain ALL matching log fields "
+                    "(timestamp_local and UTC, method, path/url, status, duration, message, error, requestId, etc.) "
+                    "from raw_fields if present. "
+                    if is_search_lookup
+                    else (
+                        "The UI already displays every log row in a dedicated table below your message. "
+                        "Provide ONLY a concise 1-2 sentence summary (service, timeframe, total count, and notable levels/status codes/patterns). "
+                        "DO NOT list individual log rows, bullet/numbered lists, markdown tables, or raw JSON fields. "
+                    )
+                )
                 prompt = (
                     f"User question: {mask_pii(query)}\n"
                     f"{window_block}"
@@ -1137,9 +1153,8 @@ def build_copilot_graph(
                     f"Telemetry context JSON:\n{json.dumps(context_payload, indent=2)}\n\n"
                     "Answer clearly and concisely using ONLY the retrieved sources above. "
                     "Always state the exact service (loki_queried_service) and queried timeframe (queried_time_window or loki_queried_hours). "
-                    "When loki_search_filter is set, explain ALL matching log fields (method, path/url, status, duration, message, error, requestId, etc.) from raw_fields if present. "
+                    f"{log_format_instruction}"
                     "loki_logs_entries are ALREADY filtered to queried_time_window when present — NEVER re-filter them against UTC! "
-                    "When loki_logs_entries has rows, list the matching log lines with BOTH timestamp_local and UTC timestamp, level, and message. "
                     "NEVER claim log tools are unavailable when loki_logs_count is non-null. "
                     "Cite inline [1], [2], etc. matching available_citations."
                 )
@@ -1203,13 +1218,9 @@ def build_copilot_graph(
                     )
                     win_desc = window_label or f"{loki_logs.hours}h"
                     if loki_logs.logs:
-                        lines = "\n".join(
-                            f"- {_format_local_and_utc(e.timestamp, user_tz, tz_label)} [{e.level}] {e.message}"
-                            for e in loki_logs.logs[:20]
-                        )
                         parts.append(
-                            f"Grafana Loki ({loki_logs.service}, {win_desc}) returned "
-                            f"{loki_logs.total_returned} log entries [{l_ref}]:\n{lines}"
+                            f"Found {loki_logs.total_returned} log entries for {loki_logs.service} "
+                            f"over {win_desc} [{l_ref}]. See the table below for details."
                         )
                     else:
                         parts.append(

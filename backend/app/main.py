@@ -18,6 +18,7 @@ from app.db.firestore_store import FirestoreMirror
 from app.db.seed import ensure_seeded_database
 from app.db.workspace_store import (
     add_uploaded_document,
+    delete_conversation,
     ensure_conversation_and_append,
     ensure_workspace_tables,
     get_conversation,
@@ -360,6 +361,22 @@ def create_app(
             raise HTTPException(status_code=404, detail="Conversation not found.")
         return detail
 
+    @app.delete(
+        "/api/v1/conversations/{conversation_id}",
+        tags=["conversations"],
+    )
+    async def remove_conversation(
+        conversation_id: str,
+        user: UserSession = Depends(resolve_current_user),
+        cfg: Settings = Depends(_get_settings),
+    ) -> dict[str, str]:
+        deleted = delete_conversation(
+            cfg.sqlite_db_path, conversation_id, owner_uid=user.uid
+        )
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Conversation not found.")
+        return {"status": "deleted", "id": conversation_id}
+
     @app.get(
         "/api/v1/observability/summary",
         response_model=ObservabilitySummary,
@@ -487,12 +504,15 @@ def create_app(
                 final_state = await task
                 metrics = final_state.get("metrics")
                 errors = final_state.get("errors")
-                if metrics is not None or errors is not None:
+                loki_logs = final_state.get("loki_logs")
+                log_entries = loki_logs.logs if loki_logs else []
+                if metrics is not None or errors is not None or log_entries:
                     yield _sse_line(
                         {
                             "type": "telemetry",
                             "metrics": metrics.model_dump() if metrics else None,
                             "errors": [e.model_dump() for e in errors.errors] if errors else [],
+                            "logs": [entry.model_dump() for entry in log_entries],
                         }
                     )
 
@@ -543,6 +563,7 @@ def create_app(
                     peak_badge=peak_badge,
                     metrics=metrics,
                     errors=errors.errors if errors else [],
+                    logs=log_entries,
                     steps=emitted_steps,
                     fallback_reason=final_state.get("fallback_reason"),
                 )

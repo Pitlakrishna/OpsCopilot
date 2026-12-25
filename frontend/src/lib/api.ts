@@ -72,6 +72,17 @@ export function fetchConversationDetail(
   return requestJson<ConversationDetail>(`/api/v1/conversations/${conversationId}`, token);
 }
 
+export function deleteConversation(
+  token: string,
+  conversationId: string
+): Promise<{ status: string; id: string }> {
+  return requestJson<{ status: string; id: string }>(
+    `/api/v1/conversations/${conversationId}`,
+    token,
+    { method: 'DELETE' }
+  );
+}
+
 export async function streamChat(
   token: string,
   payload: {

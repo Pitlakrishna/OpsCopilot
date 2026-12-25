@@ -414,11 +414,42 @@ def get_conversation(
                 peak_badge=payload.get("peak_badge"),
                 metrics=payload.get("metrics"),
                 errors=payload.get("errors", []),
+                logs=payload.get("logs", []),
                 steps=payload.get("steps", []),
                 fallback_reason=payload.get("fallback_reason"),
             )
         )
     return ConversationDetail(id=conv["id"], title=conv["title"], messages=messages)
+
+
+def delete_conversation(
+    db_path: Path, conversation_id: str, owner_uid: str | None = None
+) -> bool:
+    """Delete a conversation and its messages if it exists and belongs to owner_uid."""
+    ensure_workspace_tables(db_path, seed_sample=False)
+    with sqlite3.connect(db_path) as conn:
+        if owner_uid:
+            conv = conn.execute(
+                """
+                SELECT id FROM conversations
+                WHERE id = ? AND (owner_uid IS NULL OR owner_uid = ?)
+                """,
+                (conversation_id, owner_uid),
+            ).fetchone()
+        else:
+            conv = conn.execute(
+                "SELECT id FROM conversations WHERE id = ?",
+                (conversation_id,),
+            ).fetchone()
+        if conv is None:
+            return False
+        conn.execute(
+            "DELETE FROM conversation_messages WHERE conversation_id = ?",
+            (conversation_id,),
+        )
+        conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
+        conn.commit()
+    return True
 
 
 def ensure_conversation_and_append(
@@ -463,6 +494,7 @@ def ensure_conversation_and_append(
                 "peak_badge": msg.peak_badge,
                 "metrics": msg.metrics.model_dump() if msg.metrics else None,
                 "errors": [e.model_dump() for e in msg.errors],
+                "logs": [entry.model_dump() for entry in msg.logs],
                 "steps": msg.steps,
                 "fallback_reason": msg.fallback_reason,
             }

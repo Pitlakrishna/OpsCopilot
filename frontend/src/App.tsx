@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChatWorkspace, type ChatErrorState } from './components/ChatWorkspace';
 import { LoginScreen } from './components/LoginScreen';
 import { Sidebar } from './components/Sidebar';
-import { SourcesDrawer } from './components/SourcesDrawer';
 import {
   ApiError,
+  deleteConversation,
   fetchConversationDetail,
   fetchConversations,
   fetchCurrentUser,
@@ -19,12 +19,11 @@ import {
 } from './lib/firebase';
 import type {
   AgentStep,
-  Citation,
   ConversationMessage,
   ConversationSummary,
+  LokiLogEntry,
   Role,
   ServiceErrorRecord,
-  ServiceMetricsQueryResult,
   UserSession,
 } from './types/api';
 
@@ -49,19 +48,15 @@ export function App() {
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
 
-  const [drawerCitations, setDrawerCitations] = useState<Citation[]>([]);
-  const [selectedCitationId, setSelectedCitationId] = useState<number | null>(null);
-
   const [streaming, setStreaming] = useState(false);
   const [activeStep, setActiveStep] = useState<AgentStep | null>(null);
   const [streamingSteps, setStreamingSteps] = useState<AgentStep[]>([]);
   const [streamingText, setStreamingText] = useState('');
-  const [streamingCitations, setStreamingCitations] = useState<Citation[]>([]);
-  const [streamingMetrics, setStreamingMetrics] = useState<ServiceMetricsQueryResult | null>(null);
   const [streamingErrors, setStreamingErrors] = useState<ServiceErrorRecord[]>([]);
+  const [streamingLogs, setStreamingLogs] = useState<LokiLogEntry[]>([]);
   const [errorState, setErrorState] = useState<ChatErrorState | null>(null);
   const [mobileChatsOpen, setMobileChatsOpen] = useState(false);
-  const [mobileSourcesOpen, setMobileSourcesOpen] = useState(false);
+  const [deletingConversationId, setDeletingConversationId] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const userAbortedRef = useRef(false);
@@ -85,18 +80,14 @@ export function App() {
     setConversations([]);
     setMessages([]);
     setActiveConversationId(null);
-    setDrawerCitations([]);
-    setSelectedCitationId(null);
     setStreaming(false);
     setActiveStep(null);
     setStreamingSteps([]);
     setStreamingText('');
-    setStreamingCitations([]);
-    setStreamingMetrics(null);
     setStreamingErrors([]);
+    setStreamingLogs([]);
     setErrorState(null);
     setMobileChatsOpen(false);
-    setMobileSourcesOpen(false);
   }, []);
 
   const handleSelectConversation = useCallback(
@@ -111,10 +102,6 @@ export function App() {
         const detail = await fetchConversationDetail(tok, id);
         if (seq !== selectSeqRef.current) return;
         setMessages(detail.messages);
-        const lastAssistant = [...detail.messages].reverse().find((m) => m.role === 'assistant');
-        const cites = lastAssistant?.citations ?? [];
-        setDrawerCitations(cites);
-        setSelectedCitationId(cites[0]?.citation_id ?? null);
       } catch (err) {
         if (seq !== selectSeqRef.current) return;
         if (err instanceof ApiError && err.status === 401) {
@@ -212,15 +199,36 @@ export function App() {
     setActiveStep(null);
     setStreamingSteps([]);
     setStreamingText('');
-    setStreamingCitations([]);
-    setStreamingMetrics(null);
     setStreamingErrors([]);
+    setStreamingLogs([]);
     setActiveConversationId(null);
     setMessages([]);
-    setDrawerCitations([]);
-    setSelectedCitationId(null);
     setErrorState(null);
     setMobileChatsOpen(false);
+  };
+
+  const handleDeleteConversation = async (id: string) => {
+    if (!token || deletingConversationId) return;
+    setDeletingConversationId(id);
+    setErrorState(null);
+    try {
+      await deleteConversation(token, id);
+      setConversations((prev) => prev.filter((c) => c.id !== id));
+      if (activeConversationId === id) {
+        handleNewChat();
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearSessionState();
+        return;
+      }
+      setErrorState({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Failed to delete chat',
+      });
+    } finally {
+      setDeletingConversationId(null);
+    }
   };
 
   const handleSendMessage = async (query: string) => {
@@ -233,7 +241,6 @@ export function App() {
       role: 'user',
       content: query,
       created_at: new Date().toISOString(),
-      citations: [],
       used_tools: [],
       errors: [],
     };
@@ -242,14 +249,12 @@ export function App() {
     setActiveStep('routing');
     setStreamingSteps(['routing']);
     setStreamingText('');
-    setStreamingCitations([]);
-    setStreamingMetrics(null);
     setStreamingErrors([]);
+    setStreamingLogs([]);
 
     let accText = '';
-    let accCitations: Citation[] = [];
-    let accMetrics: ServiceMetricsQueryResult | null = null;
     let accErrors: ServiceErrorRecord[] = [];
+    let accLogs: LokiLogEntry[] = [];
     let accSteps: AgentStep[] = [];
     let accUsedTools: string[] = [];
     let accFallbackReason: string | null = null;
@@ -280,18 +285,13 @@ export function App() {
               setStreamingSteps(accSteps);
             }
           } else if (ev.type === 'telemetry') {
-            accMetrics = ev.metrics;
             accErrors = ev.errors;
-            setStreamingMetrics(ev.metrics);
+            accLogs = ev.logs ?? [];
             setStreamingErrors(ev.errors);
+            setStreamingLogs(accLogs);
           } else if (ev.type === 'token') {
             accText += ev.text;
             setStreamingText(accText);
-          } else if (ev.type === 'citations') {
-            accCitations = ev.citations;
-            setStreamingCitations(ev.citations);
-            setDrawerCitations(ev.citations);
-            setSelectedCitationId(ev.citations[0]?.citation_id ?? null);
           } else if (ev.type === 'done') {
             finalConvId = ev.conversation_id;
             finalPeakBadge = ev.peak_badge || null;
@@ -319,11 +319,10 @@ export function App() {
           role: 'assistant',
           content: accText,
           created_at: new Date().toISOString(),
-          citations: accCitations,
           used_tools: accUsedTools,
           peak_badge: finalPeakBadge,
-          metrics: accMetrics,
           errors: accErrors,
+          logs: accLogs,
           steps: accSteps,
           fallback_reason: accFallbackReason,
         };
@@ -367,7 +366,7 @@ export function App() {
   }
 
   return (
-    <div className="h-screen overflow-hidden flex flex-col lg:grid lg:grid-cols-[260px_minmax(0,1fr)_320px]">
+    <div className="h-screen overflow-hidden flex flex-col lg:grid lg:grid-cols-[260px_minmax(0,1fr)]">
       {/* Mobile Header Bar */}
       <header className="lg:hidden shrink-0 flex items-center justify-between gap-gutter-sm px-gutter-md py-gutter-sm bg-light-surface-container-low border-b border-light-outline-variant">
         <button
@@ -384,17 +383,7 @@ export function App() {
 
         <span className="font-headline text-title-md text-light-on-surface">OpsCopilot</span>
 
-        <button
-          type="button"
-          onClick={() => setMobileSourcesOpen(true)}
-          aria-label="Open sources"
-          className="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface font-label text-label-sm tabular-nums"
-        >
-          <span className="material-symbols-outlined text-title-md select-none" aria-hidden="true">
-            menu_book
-          </span>
-          <span>{drawerCitations.length}</span>
-        </button>
+        <span className="w-16" aria-hidden="true" />
       </header>
 
       {/* Desktop Sidebar */}
@@ -405,6 +394,8 @@ export function App() {
           conversations={conversations}
           onNewChat={handleNewChat}
           onSelectConversation={(id) => void handleSelectConversation(id)}
+          onDeleteConversation={(id) => void handleDeleteConversation(id)}
+          deletingConversationId={deletingConversationId}
           onLogout={handleLogout}
         />
       </div>
@@ -425,6 +416,8 @@ export function App() {
               conversations={conversations}
               onNewChat={handleNewChat}
               onSelectConversation={(id) => void handleSelectConversation(id)}
+              onDeleteConversation={(id) => void handleDeleteConversation(id)}
+              deletingConversationId={deletingConversationId}
               onLogout={handleLogout}
               onCloseMobile={() => setMobileChatsOpen(false)}
             />
@@ -439,51 +432,14 @@ export function App() {
           activeStep={activeStep}
           streamingSteps={streamingSteps}
           streamingText={streamingText}
-          streamingCitations={streamingCitations}
-          streamingMetrics={streamingMetrics}
           streamingErrors={streamingErrors}
+          streamingLogs={streamingLogs}
           errorState={errorState}
           onDismissError={() => setErrorState(null)}
           onSendMessage={handleSendMessage}
           onStopStreaming={handleStopStreaming}
-          onSelectCitation={(id, cites) => {
-            setDrawerCitations(cites);
-            setSelectedCitationId(id);
-            if (window.innerWidth < 1024) {
-              setMobileSourcesOpen(true);
-            }
-          }}
         />
       </div>
-
-      {/* Desktop Sources Drawer */}
-      <div className="hidden lg:block lg:h-full lg:min-h-0">
-        <SourcesDrawer
-          citations={drawerCitations}
-          selectedCitationId={selectedCitationId}
-          onSelectCitation={(id) => setSelectedCitationId(id)}
-        />
-      </div>
-
-      {/* Mobile Sources Slide-Over */}
-      {mobileSourcesOpen && (
-        <div className="lg:hidden fixed inset-0 z-40 flex justify-end">
-          <button
-            type="button"
-            aria-label="Close sources backdrop"
-            className="fixed inset-0 bg-black/30"
-            onClick={() => setMobileSourcesOpen(false)}
-          />
-          <div className="relative z-50 w-80 max-w-[90vw] h-full shadow-lg">
-            <SourcesDrawer
-              citations={drawerCitations}
-              selectedCitationId={selectedCitationId}
-              onSelectCitation={(id) => setSelectedCitationId(id)}
-              onCloseMobile={() => setMobileSourcesOpen(false)}
-            />
-          </div>
-        </div>
-      )}
     </div>
   );
 }
