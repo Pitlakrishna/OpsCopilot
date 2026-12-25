@@ -24,4 +24,7 @@ jobs:
             set -euo pipefail
             sudo -u ubuntu -H git pull --ff-only origin main
             sudo systemctl restart opscopilot
+
+
+
             
