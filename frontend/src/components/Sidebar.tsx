@@ -134,12 +134,12 @@ export function Sidebar({
               </span>
             </div>
           </div>
-          <span
+          {/* <span
             role="status"
             className="inline-flex items-center px-gutter-sm py-0.5 rounded-full bg-light-surface-container-lowest text-light-primary border border-light-outline-variant shrink-0 font-label text-label-sm"
           >
             {user.role}
-          </span>
+          </span> */}
         </div>
 
         <button
